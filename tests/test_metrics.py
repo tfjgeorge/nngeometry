@@ -18,7 +18,7 @@ from nngeometry.metrics import (
     sqrt_var_classif_binary_logits,
     sqrt_var_classif_logits,
 )
-from nngeometry.object.pspace import PMatDense
+from nngeometry.object.pspace import PMatDense, PMatEKFAC, PMatKFAC, PMatQuasiDiag
 from nngeometry.object.vector import random_pvector
 
 nonlinear_tasks = [get_conv_gn_task, get_fullyconnect_task, get_conv_task]
@@ -312,3 +312,74 @@ def test_FIM_vs_GradientSecondMoment_with_sqrt_var():
         representation=PMatDense,
         device=device,
     )
+
+
+def test_metric_scale_none_is_sum():
+    loader, lc, _, model, function = get_fullyconnect_task()
+    n_examples = len(loader.dataset)
+    metrics = [
+        (FIM, {"variant": "classif_logits"}),
+        (FIM_MonteCarlo, {"variant": "classif_logits", "trials": 3}),
+        (GradientSecondMoment, {}),
+    ]
+
+    for metric, kwargs in metrics:
+        torch.manual_seed(1234)
+        mean = metric(
+            model=model,
+            loader=loader,
+            representation=PMatDense,
+            layer_collection=lc,
+            function=function,
+            **kwargs,
+        )
+        torch.manual_seed(1234)
+        total = metric(
+            model=model,
+            loader=loader,
+            representation=PMatDense,
+            layer_collection=lc,
+            function=function,
+            scale="none",
+            **kwargs,
+        )
+
+        torch.testing.assert_close(total.to_torch(), mean.to_torch() * n_examples)
+
+
+def test_FIM_invalid_scale_raises_value_error():
+    loader, lc, _, model, function = get_fullyconnect_task()
+
+    with pytest.raises(ValueError, match="scale must be either 'mean' or 'none'"):
+        FIM(
+            model=model,
+            loader=loader,
+            representation=PMatDense,
+            layer_collection=lc,
+            function=function,
+            scale="invalid",
+        )
+
+
+@pytest.mark.parametrize("representation", [PMatKFAC, PMatEKFAC, PMatQuasiDiag])
+def test_metric_scale_none_is_sum_other_representations(representation):
+    loader, lc, _, model, function = get_fullyconnect_task()
+    n_examples = len(loader.dataset)
+
+    mean = FIM(
+        model=model,
+        loader=loader,
+        representation=representation,
+        layer_collection=lc,
+        function=function,
+    )
+    total = FIM(
+        model=model,
+        loader=loader,
+        representation=representation,
+        layer_collection=lc,
+        function=function,
+        scale="none",
+    )
+
+    torch.testing.assert_close(total.to_torch(), mean.to_torch() * n_examples)

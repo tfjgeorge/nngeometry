@@ -48,10 +48,15 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
     """
 
-    def __init__(self, model, function=None, centering=False, verbose=False):
+    def __init__(
+        self, model, function=None, centering=False, verbose=False, scale="mean"
+    ):
+        if scale not in ("mean", "none"):
+            raise ValueError("scale must be either 'mean' or 'none'")
         self.model = model
         self.centering = centering
         self.verbose = verbose
+        self.scale = scale
 
         # this contains functions that require knowledge of number of
         # outputs, not known before first minibatch
@@ -63,6 +68,9 @@ class TorchHooksJacobianBackend(AbstractBackend):
                 return model(x[0])
 
         self.function = function
+
+    def _normalization(self, n_examples):
+        return n_examples if self.scale == "mean" else 1
 
     @instance_buffer_handles
     def get_covariance_matrix(self, examples, layer_collection):
@@ -114,12 +122,13 @@ class TorchHooksJacobianBackend(AbstractBackend):
                     self._buffer["grad_mean"][i].add_(
                         self._buffer["grads"][0].sum(dim=0)
                     )
-        G /= n_examples
         if self.centering:
-            self._buffer["grad_mean"] /= n_examples
-            G -= torch.mm(self._buffer["grad_mean"].t(), self._buffer["grad_mean"])
+            G -= (
+                torch.mm(self._buffer["grad_mean"].t(), self._buffer["grad_mean"])
+                / n_examples
+            )
 
-        return G
+        return G / self._normalization(n_examples)
 
     @instance_buffer_handles
     def get_covariance_diag(self, examples, layer_collection):
@@ -155,7 +164,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
                     output[i],
                     retain_graph=i < n_output - 1,
                 )
-        diag_m = self._buffer["diag_m"] / n_examples
+        diag_m = self._buffer["diag_m"] / self._normalization(n_examples)
 
         return diag_m
 
@@ -205,9 +214,9 @@ class TorchHooksJacobianBackend(AbstractBackend):
                     retain_graph=i < n_output - 1,
                 )
         for d, c in self._buffer["blocks"].values():
-            d.div_(n_examples)
+            d.div_(self._normalization(n_examples))
             if c is not None:
-                c.div_(n_examples)
+                c.div_(self._normalization(n_examples))
 
         return self._buffer["blocks"]
 
@@ -248,7 +257,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
                     retain_graph=i < n_output - 1,
                 )
         blocks = {
-            m: self._buffer["blocks"][m] / n_examples
+            m: self._buffer["blocks"][m] / self._normalization(n_examples)
             for m in self._buffer["blocks"].keys()
         }
         return blocks
@@ -321,6 +330,10 @@ class TorchHooksJacobianBackend(AbstractBackend):
                 tr = torch.trace(self._buffer["blocks"][layer_id][1])
                 self._buffer["blocks"][layer_id][0].div_(tr**0.5)
                 self._buffer["blocks"][layer_id][1].div_(tr**0.5)
+
+            if self.scale == "none":
+                self._buffer["blocks"][layer_id][0].mul_(n_examples**0.5)
+                self._buffer["blocks"][layer_id][1].mul_(n_examples**0.5)
 
         return self._buffer["blocks"]
 
@@ -449,7 +462,9 @@ class TorchHooksJacobianBackend(AbstractBackend):
                             :,
                             self._buffer["e_outer"] : self._buffer["e_outer"]
                             + bs_outer,
-                        ].permute(2, 3, 0, 1)
+                        ].permute(
+                            2, 3, 0, 1
+                        )
                     self._buffer["e_inner"] += bs_inner
 
             self._buffer["e_outer"] += bs_outer
@@ -527,7 +542,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
                     retain_graph=self._buffer["i_output"] < n_output - 1,
                 )
         diags = {
-            l_id: self._buffer["diags"][l_id] / n_examples
+            l_id: self._buffer["diags"][l_id] / self._normalization(n_examples)
             for l_id in layer_collection.layers.keys()
         }
 
@@ -591,11 +606,13 @@ class TorchHooksJacobianBackend(AbstractBackend):
             mod = layer_collection.get_layerid_module_map(self.model)[layer_id]
             if layer.has_bias():
                 output_dict[layer_id] = (
-                    mv[mod.weight] / n_examples,
-                    mv[mod.bias] / n_examples,
+                    mv[mod.weight] / self._normalization(n_examples),
+                    mv[mod.bias] / self._normalization(n_examples),
                 )
             else:
-                output_dict[layer_id] = (mv[mod.weight] / n_examples,)
+                output_dict[layer_id] = (
+                    mv[mod.weight] / self._normalization(n_examples),
+                )
 
         return PVector(layer_collection=layer_collection, dict_repr=output_dict)
 
@@ -643,7 +660,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
                     retain_graph=i < n_output - 1,
                 )
                 norm2 += (self._buffer["Jv"] ** 2).sum()
-        norm = norm2 / n_examples
+        norm = norm2 / self._normalization(n_examples)
 
         return norm
 
@@ -674,7 +691,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
                     output[i],
                     retain_graph=i < n_output - 1,
                 )
-        trace = self._buffer["trace"] / n_examples
+        trace = self._buffer["trace"] / self._normalization(n_examples)
 
         return trace
 

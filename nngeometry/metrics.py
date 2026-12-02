@@ -18,6 +18,7 @@ def FIM_MonteCarlo(
     function=None,
     layer_collection=None,
     verbose=False,
+    scale="mean",
     **kwargs,
 ):
     """
@@ -52,6 +53,8 @@ def FIM_MonteCarlo(
     layer_collection : layercollection.LayerCollection, optional
             (default=None)
         An optional layer collection
+    scale : str, optional (default='mean')
+        Whether to average over examples ('mean') or sum ('none')
 
     """
 
@@ -117,7 +120,7 @@ def FIM_MonteCarlo(
         raise NotImplementedError
 
     generator = TorchHooksJacobianBackend(
-        model=model, function=fim_function, verbose=verbose
+        model=model, function=fim_function, verbose=verbose, scale=scale
     )
     return representation(
         generator=generator,
@@ -136,6 +139,7 @@ def FIM(
     function=None,
     layer_collection=None,
     verbose=False,
+    scale="mean",
     **kwargs,
 ):
     """
@@ -171,6 +175,8 @@ def FIM(
     layer_collection : layercollection.LayerCollection, optional
             (default=None)
         An optional layer collection
+    scale : str, optional (default='mean')
+        Whether to average over examples ('mean') or sum ('none')
     """
 
     if function is None:
@@ -185,7 +191,7 @@ def FIM(
         return SQRT_VAR[variant](function(*d))
 
     generator = TorchHooksJacobianBackend(
-        model=model, function=function_fim, verbose=verbose
+        model=model, function=function_fim, verbose=verbose, scale=scale
     )
 
     return representation(
@@ -205,6 +211,7 @@ def GradientSecondMoment(
     layer_collection=None,
     centering=False,
     verbose=False,
+    scale="mean",
     **kwargs,
 ):
     """
@@ -237,6 +244,8 @@ def GradientSecondMoment(
     centering : bool
         Compute the uncentered second moment, or the centered covariance
         matrix
+    scale : str, optional (default='mean')
+        Whether to average over examples ('mean') or sum ('none')
     """
 
     if function is None:
@@ -248,7 +257,11 @@ def GradientSecondMoment(
         layer_collection = LayerCollection.from_model(model)
 
     generator = TorchHooksJacobianBackend(
-        model=model, function=function, verbose=verbose, centering=centering
+        model=model,
+        function=function,
+        verbose=verbose,
+        centering=centering,
+        scale=scale,
     )
 
     return representation(
