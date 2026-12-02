@@ -21,46 +21,42 @@ from nngeometry.layercollection import (
 from .grads_conv import conv1d_backward, conv2d_backward, convtranspose2d_backward
 
 
-def _update_one_iter_kpsvd_blocks(right_buffer, left_buffer, A, S, R=None, L=None):
-    # R or L set to None assumes that they are the identity matrix
-
+def _init_kpsvd_block(right_buffer, left_buffer, A, S):
     spatial_locations, ps, os = A.size(1), A.size(2), S.size(2)
-
-    # GGt = StAAtS, GtG = AtSStA
     if spatial_locations**2 <= ps * os:
         A, S = A.contiguous(), S.contiguous()
-        if right_buffer is not None:
-            if L is None:
-                SSt = torch.bmm(S, S.transpose(1, 2))
-            else:
-                SSt = torch.bmm(
-                    torch.mm(S.view(-1, os), L).view(*S.size()), S.transpose(1, 2)
-                )
-            right_buffer.addmm_(A.view(-1, ps).t(), torch.bmm(SSt, A).view(-1, ps))
-        if left_buffer is not None:
-            if R is None:
-                AAt = torch.bmm(A, A.transpose(1, 2))
-            else:
-                AAt = torch.bmm(
-                    torch.mm(A.view(-1, ps), R).view(*A.size()), A.transpose(1, 2)
-                )
-            left_buffer.addmm_(S.view(-1, os).t(), torch.bmm(AAt, S).view(-1, os))
+        SSt = torch.bmm(S, S.transpose(1, 2))
+        AAt = torch.bmm(A, A.transpose(1, 2))
+        right_buffer.addmm_(A.view(-1, ps).t(), torch.bmm(SSt, A).view(-1, ps))
+        left_buffer.addmm_(S.view(-1, os).t(), torch.bmm(AAt, S).view(-1, os))
     else:
         G = torch.bmm(S.transpose(1, 2), A).permute(1, 0, 2).contiguous()
-        if right_buffer is not None:
-            if L is None:
-                right_buffer.addmm_(G.view(-1, ps).t(), G.view(-1, ps))
-            else:
-                right_buffer.addmm_(
-                    G.view(-1, ps).t(), torch.mm(L, G.view(os, -1)).view(-1, ps)
-                )
-        if left_buffer is not None:
-            if R is None:
-                left_buffer.addmm_(G.view(os, -1), G.view(os, -1).t())
-            else:
-                left_buffer.addmm_(
-                    torch.mm(G.view(-1, ps), R).view(os, -1), G.view(os, -1).t()
-                )
+        right_buffer.addmm_(G.view(-1, ps).t(), G.view(-1, ps))
+        left_buffer.addmm_(G.view(os, -1), G.view(os, -1).t())
+
+
+def _right_update_kpsvd_block(right_buffer, A, S, L):
+    spatial_locations, ps, os = A.size(1), A.size(2), S.size(2)
+    if spatial_locations**2 <= ps * os:
+        A, S = A.contiguous(), S.contiguous()
+        SSt = torch.bmm(torch.mm(S.view(-1, os), L).view(*S.size()), S.transpose(1, 2))
+        right_buffer.addmm_(A.view(-1, ps).t(), torch.bmm(SSt, A).view(-1, ps))
+    else:
+        G = torch.bmm(S.transpose(1, 2), A).permute(1, 0, 2).contiguous()
+        right_buffer.addmm_(
+            G.view(-1, ps).t(), torch.mm(L, G.view(os, -1)).view(-1, ps)
+        )
+
+
+def _left_update_kpsvd_block(left_buffer, A, S, R):
+    spatial_locations, ps, os = A.size(1), A.size(2), S.size(2)
+    if spatial_locations**2 <= ps * os:
+        A, S = A.contiguous(), S.contiguous()
+        AAt = torch.bmm(torch.mm(A.view(-1, ps), R).view(*A.size()), A.transpose(1, 2))
+        left_buffer.addmm_(S.view(-1, os).t(), torch.bmm(AAt, S).view(-1, os))
+    else:
+        G = torch.bmm(S.transpose(1, 2), A).permute(1, 0, 2).contiguous()
+        left_buffer.addmm_(torch.mm(G.view(-1, ps), R).view(os, -1), G.view(os, -1).t())
 
 
 class JacobianFactory:
@@ -206,17 +202,7 @@ class LinearJacobianFactory(JacobianFactory):
             buffer.add_((per_ex_kfe_grad**2).sum(dim=0).view(-1))
 
     @classmethod
-    def one_iter_kpsvd_blocks(
-        cls,
-        right_buffer,
-        left_buffer,
-        mod,
-        layer,
-        x,
-        gy,
-        right_block=None,
-        left_block=None,
-    ):
+    def init_kpsvd(cls, right_buffer, left_buffer, mod, layer, x, gy):
         bs, xs = x.size(0), x.size(-1)
         os = gy.size(-1)
         A = x.view(bs, -1, xs)
@@ -225,9 +211,27 @@ class LinearJacobianFactory(JacobianFactory):
         if layer.has_bias():
             A = torch.cat([A, torch.ones_like(A[:, :, :1])], dim=2)
 
-        _update_one_iter_kpsvd_blocks(
-            right_buffer, left_buffer, A, S, R=right_block, L=left_block
-        )
+        _init_kpsvd_block(right_buffer, left_buffer, A, S)
+
+    @classmethod
+    def kpsvd_update_left(cls, left_buffer, mod, layer, x, gy, right_block):
+        bs, xs = x.size(0), x.size(-1)
+        os = gy.size(-1)
+        A = x.view(bs, -1, xs)
+        S = gy.view(bs, -1, os)
+        if layer.has_bias():
+            A = torch.cat([A, torch.ones_like(A[:, :, :1])], dim=2)
+        _left_update_kpsvd_block(left_buffer, A, S, right_block)
+
+    @classmethod
+    def kpsvd_update_right(cls, right_buffer, mod, layer, x, gy, left_block):
+        bs, xs = x.size(0), x.size(-1)
+        os = gy.size(-1)
+        A = x.view(bs, -1, xs)
+        S = gy.view(bs, -1, os)
+        if layer.has_bias():
+            A = torch.cat([A, torch.ones_like(A[:, :, :1])], dim=2)
+        _right_update_kpsvd_block(right_buffer, A, S, left_block)
 
     @classmethod
     def quasidiag(cls, buffer_diag, buffer_cross, mod, layer, x, gy):
@@ -318,17 +322,7 @@ class Conv2dJacobianFactory(JacobianFactory):
         buffer.add_((indiv_gw**2).sum(dim=0).view(-1))
 
     @classmethod
-    def one_iter_kpsvd_blocks(
-        cls,
-        right_buffer,
-        left_buffer,
-        mod,
-        layer,
-        x,
-        gy,
-        right_block=None,
-        left_block=None,
-    ):
+    def init_kpsvd(cls, right_buffer, left_buffer, mod, layer, x, gy):
         A = F.unfold(
             x,
             kernel_size=mod.kernel_size,
@@ -342,9 +336,35 @@ class Conv2dJacobianFactory(JacobianFactory):
 
         S = gy.flatten(2).transpose(1, 2)
 
-        _update_one_iter_kpsvd_blocks(
-            right_buffer, left_buffer, A, S, R=right_block, L=left_block
-        )
+        _init_kpsvd_block(right_buffer, left_buffer, A, S)
+
+    @classmethod
+    def kpsvd_update_left(cls, left_buffer, mod, layer, x, gy, right_block):
+        A = F.unfold(
+            x,
+            kernel_size=mod.kernel_size,
+            stride=mod.stride,
+            padding=mod.padding,
+            dilation=mod.dilation,
+        ).transpose(1, 2)
+        if layer.has_bias():
+            A = torch.cat([A, torch.ones_like(A[:, :, :1])], dim=2)
+        S = gy.flatten(2).transpose(1, 2)
+        _left_update_kpsvd_block(left_buffer, A, S, right_block)
+
+    @classmethod
+    def kpsvd_update_right(cls, right_buffer, mod, layer, x, gy, left_block):
+        A = F.unfold(
+            x,
+            kernel_size=mod.kernel_size,
+            stride=mod.stride,
+            padding=mod.padding,
+            dilation=mod.dilation,
+        ).transpose(1, 2)
+        if layer.has_bias():
+            A = torch.cat([A, torch.ones_like(A[:, :, :1])], dim=2)
+        S = gy.flatten(2).transpose(1, 2)
+        _right_update_kpsvd_block(right_buffer, A, S, left_block)
 
     @classmethod
     def quasidiag(cls, buffer_diag, buffer_cross, mod, layer, x, gy):
@@ -610,17 +630,7 @@ class Conv1dJacobianFactory(JacobianFactory):
         buffer.add_((indiv_gw**2).sum(dim=0).view(-1))
 
     @classmethod
-    def one_iter_kpsvd_blocks(
-        cls,
-        right_buffer,
-        left_buffer,
-        mod,
-        layer,
-        x,
-        gy,
-        right_block=None,
-        left_block=None,
-    ):
+    def init_kpsvd(cls, right_buffer, left_buffer, mod, layer, x, gy):
         A = F.unfold(
             x.unsqueeze(2),
             kernel_size=(1, mod.kernel_size[0]),
@@ -634,9 +644,35 @@ class Conv1dJacobianFactory(JacobianFactory):
 
         S = gy.flatten(2).transpose(1, 2)
 
-        _update_one_iter_kpsvd_blocks(
-            right_buffer, left_buffer, A, S, R=right_block, L=left_block
-        )
+        _init_kpsvd_block(right_buffer, left_buffer, A, S)
+
+    @classmethod
+    def kpsvd_update_left(cls, left_buffer, mod, layer, x, gy, right_block):
+        A = F.unfold(
+            x.unsqueeze(2),
+            kernel_size=(1, mod.kernel_size[0]),
+            stride=(1, mod.stride[0]),
+            padding=(0, mod.padding[0]),
+            dilation=(1, mod.dilation[0]),
+        ).transpose(1, 2)
+        if layer.has_bias():
+            A = torch.cat([A, torch.ones_like(A[:, :, :1])], dim=2)
+        S = gy.flatten(2).transpose(1, 2)
+        _left_update_kpsvd_block(left_buffer, A, S, right_block)
+
+    @classmethod
+    def kpsvd_update_right(cls, right_buffer, mod, layer, x, gy, left_block):
+        A = F.unfold(
+            x.unsqueeze(2),
+            kernel_size=(1, mod.kernel_size[0]),
+            stride=(1, mod.stride[0]),
+            padding=(0, mod.padding[0]),
+            dilation=(1, mod.dilation[0]),
+        ).transpose(1, 2)
+        if layer.has_bias():
+            A = torch.cat([A, torch.ones_like(A[:, :, :1])], dim=2)
+        S = gy.flatten(2).transpose(1, 2)
+        _right_update_kpsvd_block(right_buffer, A, S, left_block)
 
 
 def check_embedding_arguments(mod):
@@ -697,17 +733,7 @@ class EmbeddingJacobianFactory(JacobianFactory):
         buffer.add_((indiv_gw**2).sum(dim=0).view(-1))
 
     @classmethod
-    def one_iter_kpsvd_blocks(
-        cls,
-        right_buffer,
-        left_buffer,
-        mod,
-        layer,
-        x,
-        gy,
-        right_block=None,
-        left_block=None,
-    ):
+    def init_kpsvd(cls, right_buffer, left_buffer, mod, layer, x, gy):
         check_embedding_arguments(mod)
 
         bs = x.size(0)
@@ -716,9 +742,25 @@ class EmbeddingJacobianFactory(JacobianFactory):
 
         S = gy.view(bs, -1, os)
 
-        _update_one_iter_kpsvd_blocks(
-            right_buffer, left_buffer, A, S, R=right_block, L=left_block
-        )
+        _init_kpsvd_block(right_buffer, left_buffer, A, S)
+
+    @classmethod
+    def kpsvd_update_left(cls, left_buffer, mod, layer, x, gy, right_block):
+        check_embedding_arguments(mod)
+        bs = x.size(0)
+        os = gy.size(-1)
+        A = F.one_hot(x.view(bs, -1), num_classes=layer.num_embeddings).to(gy.dtype)
+        S = gy.view(bs, -1, os)
+        _left_update_kpsvd_block(left_buffer, A, S, right_block)
+
+    @classmethod
+    def kpsvd_update_right(cls, right_buffer, mod, layer, x, gy, left_block):
+        check_embedding_arguments(mod)
+        bs = x.size(0)
+        os = gy.size(-1)
+        A = F.one_hot(x.view(bs, -1), num_classes=layer.num_embeddings).to(gy.dtype)
+        S = gy.view(bs, -1, os)
+        _right_update_kpsvd_block(right_buffer, A, S, left_block)
 
     @classmethod
     def Jv(cls, buffer, mod, layer, x, gy, v, v_bias):

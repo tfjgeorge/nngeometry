@@ -707,12 +707,9 @@ class PMatKFAC(PMatAbstract):
        decomposition, ESAIM 2023
 
     :param strategy: How to compute Kronecker factors. "kfac" is the default
-        strategy from the KFAC/KFE papers. "one_iter_kpsvd" uses one power
-        iteration as described in (3).
+    strategy from the KFAC/KFE papers. "one_iter_kpsvd" uses one power
+    iteration as described in (3).
     :type strategy: str
-    :param kpsvd_iter: Number of power iterations as described in (3). One iteration
-        requires two passes over the dataset.
-    :type kpsvd_iter: int
     """
 
     def __init__(
@@ -722,7 +719,6 @@ class PMatKFAC(PMatAbstract):
         data=None,
         examples=None,
         strategy="kfac",
-        kpsvd_iter=0,
         **kwargs,
     ):
         self._check_data_examples(data, examples)
@@ -733,12 +729,14 @@ class PMatKFAC(PMatAbstract):
             self.data = generator.get_kfac_blocks(
                 examples, layer_collection=layer_collection, strategy=strategy
             )
-            for _ in range(kpsvd_iter):
-                self.data = generator.get_one_iter_kpsvd(
-                    self.data, examples, layer_collection=layer_collection
-                )
         else:
             self.data = data
+
+    def update_kpsvd(self, examples):
+        """Update the Kronecker factors by one KPSVD iteration."""
+        self.data = self.generator.get_one_iter_kpsvd(
+            self.data, examples, layer_collection=self.layer_collection
+        )
 
     def trace(self):
         return sum([torch.trace(a) * torch.trace(g) for a, g in self.data.values()])

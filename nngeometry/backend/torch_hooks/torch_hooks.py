@@ -259,7 +259,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
         if strategy == "kfac":
             hook_gy = self._hook_compute_kfac_blocks
         elif strategy == "one_iter_kpsvd":
-            hook_gy = self._hook_compute_one_iter_kpsvd_blocks
+            hook_gy = self._hook_init_kpsvd_blocks
         else:
             raise NotImplementedError()
 
@@ -329,7 +329,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
         self._handles += self._add_hooks(
             self._hook_savex,
-            self._hook_compute_one_iter_kpsvd_blocks,
+            self._hook_update_kpsvd_blocks,
             layerid_to_mod,
             layer_collection,
         )
@@ -350,6 +350,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
                 None,
             )
 
+        self._buffer["kpsvd_update"] = "right"
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
             output, backward = forward(*d)
@@ -373,6 +374,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
                 torch.zeros_like(blocks[layer_id][1]),
             )
 
+        self._buffer["kpsvd_update"] = "left"
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
             output, backward = forward(*d)
@@ -891,21 +893,46 @@ class TorchHooksJacobianBackend(AbstractBackend):
         block = self._buffer["blocks"][layer_id]
         FactoryMap[layer.__class__].layer_block(block, mod, layer, x, gy)
 
-    def _hook_compute_one_iter_kpsvd_blocks(self, mod, gy, layer_id, layer_collection):
+    def _hook_init_kpsvd_blocks(self, mod, gy, layer_id, layer_collection):
         mod_class = mod.__class__.__name__
         x = self._buffer["xs"][mod]
         layer = layer_collection[layer_id]
         block = self._buffer["blocks"][layer_id]
-        if "prev_blocks" in self._buffer:
-            prev_block = self._buffer["prev_blocks"][layer_id]
-        else:
-            prev_block = (None, None)
         if mod_class in ["Linear", "Conv2d", "Conv1d", "Embedding"]:
-            FactoryMap[layer.__class__].one_iter_kpsvd_blocks(
-                block[0], block[1], mod, layer, x, gy, prev_block[0], prev_block[1]
+            FactoryMap[layer.__class__].init_kpsvd(
+                block[0], block[1], mod, layer, x, gy
             )
         else:
             raise NotImplementedError
+
+    def _hook_update_kpsvd_blocks(self, mod, gy, layer_id, layer_collection):
+        mod_class = mod.__class__.__name__
+        x = self._buffer["xs"][mod]
+        layer = layer_collection[layer_id]
+        if mod_class not in ["Linear", "Conv2d", "Conv1d", "Embedding"]:
+            raise NotImplementedError
+
+        factory = FactoryMap[layer.__class__]
+        if self._buffer["kpsvd_update"] == "right":
+            right_block = self._buffer["prev_blocks"][layer_id][1]
+            factory.kpsvd_update_right(
+                self._buffer["blocks"][layer_id][0],
+                mod,
+                layer,
+                x,
+                gy,
+                right_block,
+            )
+        else:
+            left_block = self._buffer["prev_blocks"][layer_id][0]
+            factory.kpsvd_update_left(
+                self._buffer["blocks"][layer_id][1],
+                mod,
+                layer,
+                x,
+                gy,
+                left_block,
+            )
 
     def _hook_compute_kfac_blocks(self, mod, gy, layer_id, layer_collection):
         mod_class = mod.__class__.__name__

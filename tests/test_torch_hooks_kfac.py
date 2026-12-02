@@ -258,23 +258,13 @@ def test_kpsvd_update():
                 examples=loader,
                 layer_collection=lc,
                 strategy=strategy,
-                kpsvd_iter=0,
             )
-            for k in range(1, 5):
-                M_next = PMatKFAC(
-                    generator=generator,
-                    examples=loader,
-                    layer_collection=lc,
-                    strategy=strategy,
-                    kpsvd_iter=k,
-                )
-
+            for _ in range(4):
                 norm_prev = torch.norm(M_prev.to_torch() - M_blockdiag.to_torch())
-                norm_next = torch.norm(M_next.to_torch() - M_blockdiag.to_torch())
+                M_prev.update_kpsvd(loader)
+                norm_next = torch.norm(M_prev.to_torch() - M_blockdiag.to_torch())
 
                 assert norm_prev > norm_next or torch.isclose(norm_prev, norm_next)
-
-                M_prev = M_next
 
 
 def test_kfac():
