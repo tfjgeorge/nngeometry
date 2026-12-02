@@ -347,6 +347,20 @@ def test_metric_scale_none_is_sum():
         torch.testing.assert_close(total.to_torch(), mean.to_torch() * n_examples)
 
 
+def test_FIM_invalid_scale_raises_value_error():
+    loader, lc, _, model, function = get_fullyconnect_task()
+
+    with pytest.raises(ValueError, match="scale must be either 'mean' or 'none'"):
+        FIM(
+            model=model,
+            loader=loader,
+            representation=PMatDense,
+            layer_collection=lc,
+            function=function,
+            scale="invalid",
+        )
+
+
 @pytest.mark.parametrize("representation", [PMatKFAC, PMatEKFAC, PMatQuasiDiag])
 def test_metric_scale_none_is_sum_other_representations(representation):
     loader, lc, _, model, function = get_fullyconnect_task()
