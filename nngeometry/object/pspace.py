@@ -1007,7 +1007,7 @@ class PMatEKFAC(PMatAbstract):
 
     1. George, Laurent, Bouthillier, Ballas and Vincent, Fast approximate natural
         gradient descent in a kronecker factored eigenbasis, NeurIPS 2018
-    3. Koroko, Anciaux-Sedrakian and Gharbia, Efficient approximations of the
+    2. Koroko, Anciaux-Sedrakian and Gharbia, Efficient approximations of the
         fisher matrix in neural networks using kronecker product singular value
         decomposition, ESAIM 2023
 
