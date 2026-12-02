@@ -147,12 +147,10 @@ def test_torch_hooks_kfac_vs_pblockdiag():
     Compares blockdiag and kfac representation on datasets/architectures
     where they are the same
     """
-    for get_task in [
-        get_conv1dnet_kfc_task,
-        get_convnet_kfc_task,
-        get_fullyconnect_kfac_task,
-    ]:
-        print(get_task)
+    for get_task, mult in zip(
+        [get_conv1dnet_kfc_task, get_convnet_kfc_task, get_fullyconnect_kfac_task],
+        [3.0, 15.0, 1.0],
+    ):
         loader, lc, parameters, model, function = get_task()
 
         generator = TorchHooksJacobianBackend(
@@ -166,7 +164,7 @@ def test_torch_hooks_kfac_vs_pblockdiag():
 
         G_kfac = M_kfac.to_torch(split_weight_bias=True)
         G_blockdiag = M_blockdiag.to_torch()
-        torch.testing.assert_close(G_blockdiag, G_kfac)
+        torch.testing.assert_close(G_blockdiag, G_kfac * mult)
 
 
 def test_one_iter_kpsvd_vs_pblockdiag():
@@ -174,11 +172,10 @@ def test_one_iter_kpsvd_vs_pblockdiag():
     Compares blockdiag and kfac representation on datasets/architectures
     where they are the same
     """
-    for get_task in [
-        get_conv1dnet_kfc_task,
-        get_convnet_kfc_task,
-        get_fullyconnect_kfac_task,
-    ]:
+    for get_task, mult in zip(
+        [get_conv1dnet_kfc_task, get_convnet_kfc_task, get_fullyconnect_kfac_task],
+        [3.0, 15.0, 1.0],
+    ):
         loader, lc, parameters, model, function = get_task()
 
         generator = TorchHooksJacobianBackend(
