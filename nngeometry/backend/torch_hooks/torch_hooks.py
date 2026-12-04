@@ -350,7 +350,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
                 None,
             )
 
-        self._buffer["kpsvd_update"] = "right"
+        self._buffer["kpsvd_update"] = "xx"
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
             output, backward = forward(*d)
@@ -374,7 +374,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
                 torch.zeros_like(blocks[layer_id][1]),
             )
 
-        self._buffer["kpsvd_update"] = "left"
+        self._buffer["kpsvd_update"] = "gg"
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
             output, backward = forward(*d)
@@ -913,26 +913,14 @@ class TorchHooksJacobianBackend(AbstractBackend):
             raise NotImplementedError
 
         factory = FactoryMap[layer.__class__]
-        if self._buffer["kpsvd_update"] == "right":
-            right_block = self._buffer["prev_blocks"][layer_id][1]
-            factory.kpsvd_update_right(
-                self._buffer["blocks"][layer_id][0],
-                mod,
-                layer,
-                x,
-                gy,
-                right_block,
-            )
+        if self._buffer["kpsvd_update"] == "gg":
+            block_a = self._buffer["prev_blocks"][layer_id][0]
+            buffer_g = self._buffer["blocks"][layer_id][1]
+            factory.kpsvd_update_gg(buffer_g, mod, layer, x, gy, block_a)
         else:
-            left_block = self._buffer["prev_blocks"][layer_id][0]
-            factory.kpsvd_update_left(
-                self._buffer["blocks"][layer_id][1],
-                mod,
-                layer,
-                x,
-                gy,
-                left_block,
-            )
+            block_g = self._buffer["prev_blocks"][layer_id][1]
+            buffer_a = self._buffer["blocks"][layer_id][0]
+            factory.kpsvd_update_xx(buffer_a, mod, layer, x, gy, block_g)
 
     def _hook_compute_kfac_blocks(self, mod, gy, layer_id, layer_collection):
         mod_class = mod.__class__.__name__
