@@ -706,8 +706,8 @@ class PMatKFAC(PMatAbstract):
        decomposition, ESAIM 2023
 
     :param strategy: How to compute Kronecker factors. "kfac" is the default
-        strategy from the KFAC/KFE papers. "one_iter_kpsvd" uses one power
-        iteration as described in (3).
+    strategy from the KFAC/KFE papers. "one_iter_kpsvd" uses one power
+    iteration as described in (3).
     :type strategy: str
     """
 
@@ -730,6 +730,12 @@ class PMatKFAC(PMatAbstract):
             )
         else:
             self.data = data
+
+    def update_kpsvd(self, examples):
+        """Update the Kronecker factors by one KPSVD iteration."""
+        self.data = self.generator.get_one_iter_kpsvd(
+            self.data, examples, layer_collection=self.layer_collection
+        )
 
     def trace(self):
         return sum([torch.trace(a) * torch.trace(g) for a, g in self.data.values()])
@@ -997,9 +1003,17 @@ class PMatKFAC(PMatAbstract):
 class PMatEKFAC(PMatAbstract):
     """
     EKFAC representation from
-    *George, Laurent et al., Fast Approximate Natural Gradient Descent
-    in a Kronecker-factored Eigenbasis, NeurIPS 2018*
 
+    1. George, Laurent, Bouthillier, Ballas and Vincent, Fast approximate natural
+        gradient descent in a kronecker factored eigenbasis, NeurIPS 2018
+    2. Koroko, Anciaux-Sedrakian and Gharbia, Efficient approximations of the
+        fisher matrix in neural networks using kronecker product singular value
+        decomposition, ESAIM 2023
+
+    :param strategy: How to compute Kronecker factors. "kfac" is the default
+    strategy from the KFAC/KFE papers. "one_iter_kpsvd" uses one power
+    iteration as described in (3).
+    :type strategy: str
     """
 
     def __init__(
