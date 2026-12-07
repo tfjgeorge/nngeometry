@@ -13,7 +13,7 @@ You can start by looking at the quick start example below. Convinced? Then :doc:
 the tutorials or explore the API reference.
 
 .. warning::
-        NNGeometry is under developement, as such it is possible that core components change when
+        NNGeometry is under development, as such it is possible that core components change when
         between versions.
 
 Quick example
