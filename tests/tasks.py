@@ -199,6 +199,17 @@ class EmbeddingNet(nn.Module):
         return output.sum(axis=1)
 
 
+class TiedWeightsNet(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.embedding_layer = nn.Embedding(10, 3)
+        self.head_layer = nn.Linear(3, 10, bias=False)
+        self.head_layer.weight = self.embedding_layer.weight
+
+    def forward(self, x):
+        return self.head_layer(self.embedding_layer(x)).sum(dim=1)
+
+
 def get_embedding_task(freeze=False):
     train_set = TensorDataset(
         torch.randint(0, 5, size=(12, 4)), torch.randint(0, 3, size=(12,))
@@ -215,6 +226,26 @@ def get_embedding_task(freeze=False):
         return net(input)
 
     layer_collection = LayerCollection.from_model(net)
+    return (train_loader, layer_collection, net.parameters(), net, output_fn)
+
+
+def get_tied_weights_task(single=False):
+    train_set = TensorDataset(
+        torch.randint(0, 5, size=(12, 4)), torch.randint(0, 3, size=(12,))
+    )
+    train_loader = DataLoader(dataset=train_set, batch_size=2, shuffle=False)
+    net = TiedWeightsNet()
+    to_device_model(net)
+    net.eval()
+
+    def output_fn(input, target):
+        return net(input)
+
+    if single:
+        layer_collection = LayerCollection()
+        layer_collection.add_layer_from_model(net, net.head_layer)
+    else:
+        layer_collection = LayerCollection.from_model(net)
     return (train_loader, layer_collection, net.parameters(), net, output_fn)
 
 

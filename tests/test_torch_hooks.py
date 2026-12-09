@@ -26,6 +26,7 @@ from tasks import (
     get_linear_fc_task,
     get_small_conv_transpose_task,
     get_small_conv_wn_task,
+    get_tied_weights_task,
     get_vit_task,
 )
 from torch import nn
@@ -135,6 +136,26 @@ def test_jacobian_pushforward_dense_nonlinear():
             doutput_lin.to_torch().t(),
             eps=5e-3,
         )
+
+
+def test_jacobian_pushforward_dense_tied_weights_single():
+    loader, lc, parameters, model, function = get_tied_weights_task(single=True)
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    push_forward = PFMapDense(generator=generator, examples=loader, layer_collection=lc)
+    dw = random_pvector(layer_collection=lc, device=device)
+    dw = 1e-5 / dw.norm() * dw
+
+    doutput_lin = push_forward.jvp(dw)
+
+    output_before = get_output_vector(loader, function)
+    update_model(parameters, dw.to_torch())
+    output_after = get_output_vector(loader, function)
+
+    check_tensors(
+        output_after - output_before,
+        doutput_lin.to_torch().t(),
+        eps=5e-3,
+    )
 
 
 def test_jacobian_pushforward_dense_lazy():
@@ -1286,25 +1307,13 @@ def test_shared_parameters():
 
 
 def test_tied_weights():
-
-    embedding_layer = nn.Embedding(10, 3)
-    head_layer = nn.Linear(3, 10, bias=False)
-    head_layer.weight = embedding_layer.weight
-    model = nn.Sequential(embedding_layer, head_layer)
-    d = torch.randint(0, 5, size=(12, 4))
-
-    with pytest.raises(NotImplementedError):
-        Jacobian(model, (d,), lambda x: model(x))
-
-    lc = LayerCollection()
-    lc.add_layer_from_model(model, embedding_layer)
+    loader, single_layer, _, model, function = get_tied_weights_task(single=True)
     # only a single layer, this should work
-    Jacobian(model, (d,), lambda x: model(x), layer_collection=lc)
+    Jacobian(model, loader, function, layer_collection=single_layer)
 
-    lc.add_layer_from_model(model, head_layer)
-    # two layers share the same weight, this should not work
+    loader, both_layers, _, model, function = get_tied_weights_task(single=False)
     with pytest.raises(NotImplementedError):
-        Jacobian(model, (d,), lambda x: model(x), layer_collection=lc)
+        Jacobian(model, loader, function, layer_collection=both_layers)
 
 
 def test_tied_weights_unrelated():
