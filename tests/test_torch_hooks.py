@@ -1298,10 +1298,11 @@ def test_tied_weights():
 
     lc = LayerCollection()
     lc.add_layer_from_model(model, embedding_layer)
-    with pytest.raises(NotImplementedError):
-        Jacobian(model, (d,), lambda x: model(x), layer_collection=lc)
-    lc = LayerCollection()
+    # only a single layer, this should work
+    Jacobian(model, (d,), lambda x: model(x), layer_collection=lc)
+
     lc.add_layer_from_model(model, head_layer)
+    # two layers share the same weight, this should not work
     with pytest.raises(NotImplementedError):
         Jacobian(model, (d,), lambda x: model(x), layer_collection=lc)
 

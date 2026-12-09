@@ -756,7 +756,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
         layer_collection_parameter_ids = set(
             id(parameter) for parameter in layer_collection.parameters(layerid_to_mod)
         )
-        for mod in self.model.modules():
+        for mod in layerid_to_mod.values():
             parameter_ids = []
             for _, parameter in mod.named_parameters(
                 recurse=False, remove_duplicate=False
