@@ -163,6 +163,25 @@ def test_jacobian_pushforward_dense_tied_weights_single(single_layer):
     )
 
 
+@pytest.mark.parametrize("single_layer", ["head_layer", "embedding_layer"])
+def test_jacobian_pullback_dense_tied_weights_single(single_layer):
+    loader, _, _, model, function = get_tied_weights_task()
+    lc = LayerCollection()
+    layer_module = getattr(model, single_layer)
+    lc.add_layer_from_model(model, layer_module)
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    pull_back = PFMapDense(generator=generator, examples=loader, layer_collection=lc)
+    dw = random_pvector(layer_collection=lc, device=device)
+    dw = 1e-5 / dw.norm() * dw
+
+    doutput_lin = pull_back.jvp(dw)
+    dinput_lin = pull_back.vjp(doutput_lin)
+    torch.testing.assert_close(
+        torch.dot(dw.to_torch(), dinput_lin.to_torch()),
+        torch.norm(doutput_lin.to_torch()) ** 2,
+    )
+
+
 def test_jacobian_pushforward_dense_lazy():
     loader, _, parameters, model, function = get_lazy_fullyconnect_task()
 

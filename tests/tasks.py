@@ -244,7 +244,9 @@ def get_tied_weights_task():
     def output_fn(input, target):
         return net(input)
 
-    return (train_loader, None, net.parameters(), net, output_fn)
+    layer_collection = LayerCollection()
+    layer_collection.add_layer_from_model(net, net.head_layer)
+    return (train_loader, layer_collection, net.parameters(), net, output_fn)
 
 
 class LinearConvNet(nn.Module):

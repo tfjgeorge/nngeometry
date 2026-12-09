@@ -10,6 +10,7 @@ from tasks import (
     get_fullyconnect_task,
     get_linear_conv_task,
     get_linear_fc_task,
+    get_tied_weights_task,
 )
 
 from nngeometry.backend.torch_func_jacobian import TorchFuncJacobianBackend
@@ -24,6 +25,7 @@ linear_tasks = [
     get_fullyconnect_onlylast_task,
     get_embedding_task,
     partial(get_embedding_task, freeze=True),
+    get_tied_weights_task,
 ]
 nonlinear_tasks = [get_fullyconnect_task, get_conv_task]
 
