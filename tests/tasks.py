@@ -203,11 +203,14 @@ class TiedWeightsNet(nn.Module):
     def __init__(self):
         super().__init__()
         self.embedding_layer = nn.Embedding(10, 3)
+        self.middle_layer = nn.Linear(3, 3)
         self.head_layer = nn.Linear(3, 10, bias=False)
         self.head_layer.weight = self.embedding_layer.weight
 
     def forward(self, x):
-        return self.head_layer(self.embedding_layer(x)).sum(dim=1)
+        x = self.embedding_layer(x)
+        x = self.middle_layer(x)
+        return self.head_layer(x).sum(dim=1)
 
 
 def get_embedding_task(freeze=False):
@@ -229,7 +232,7 @@ def get_embedding_task(freeze=False):
     return (train_loader, layer_collection, net.parameters(), net, output_fn)
 
 
-def get_tied_weights_task(single=False):
+def get_tied_weights_task():
     train_set = TensorDataset(
         torch.randint(0, 5, size=(12, 4)), torch.randint(0, 3, size=(12,))
     )
@@ -241,12 +244,7 @@ def get_tied_weights_task(single=False):
     def output_fn(input, target):
         return net(input)
 
-    if single:
-        layer_collection = LayerCollection()
-        layer_collection.add_layer_from_model(net, net.head_layer)
-    else:
-        layer_collection = LayerCollection.from_model(net)
-    return (train_loader, layer_collection, net.parameters(), net, output_fn)
+    return (train_loader, None, net.parameters(), net, output_fn)
 
 
 class LinearConvNet(nn.Module):
