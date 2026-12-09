@@ -1320,11 +1320,11 @@ def test_tied_weights():
 
     loader, _, _, model, function = get_tied_weights_task()
     both_layers = LayerCollection.from_model(model)
+    # 2 layers with tied weights, this should fail
     with pytest.raises(NotImplementedError):
         Jacobian(model, loader, function, layer_collection=both_layers)
 
-
-def test_tied_weights_unrelated():
+    # this is an unrelated layer
     loader, _, _, model, function = get_tied_weights_task()
     lc = LayerCollection()
     lc.add_layer_from_model(model, model.middle_layer)
