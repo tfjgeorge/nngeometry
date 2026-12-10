@@ -341,7 +341,7 @@ def test_kfac(get_task, norm_order):
     # Test inverse
     # We start from a mv vector since it kills its components projected to
     # the small eigenvalues of KFAC
-    regul = 1e-7
+    regul = 1e-8
 
     mv2 = M_kfac.mv(mv_kfac)
     kfac_inverse = M_kfac.inv(regul)
