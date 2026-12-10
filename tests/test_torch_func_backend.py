@@ -84,11 +84,11 @@ def test_tied_weights():
 
     dw = random_pvector(layer_collection)
     x = random_pfmap(layer_collection, (10, 3))
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(NotImplementedError, match="shared parameters"):
         F_func.mv(dw)
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(NotImplementedError, match="shared parameters"):
         F_func.vTMv(dw)
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(NotImplementedError, match="shared parameters"):
         F_func.mmap(x)
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(NotImplementedError, match="shared parameters"):
         F_func.mapTMmap(x)

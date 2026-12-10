@@ -1326,7 +1326,7 @@ def test_shared_parameters():
 
     lc = LayerCollection()
     lc.add_layer_from_model(model, layer)
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(NotImplementedError, match="Passing"):
         Jacobian(model, (d,), lambda x: model(x), layer_collection=lc)
 
 
@@ -1340,7 +1340,10 @@ def test_tied_weights():
     loader, _, _, model, function = get_tied_weights_task()
     both_layers = LayerCollection.from_model(model)
     # 2 layers with tied weights, this should fail
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(
+        NotImplementedError,
+        match="shared parameters between modules 'embedding_layer' and 'head_layer'",
+    ):
         Jacobian(model, loader, function, layer_collection=both_layers)
 
     # this is an unrelated layer
