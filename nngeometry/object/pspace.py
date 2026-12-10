@@ -1060,6 +1060,15 @@ class PMatEKFAC(PMatAbstract):
             self.data = data
             self._kfac_coefficients = False
 
+    def __getstate__(self):
+        state = super().__getstate__()
+        state["_kfac_coefficients"] = self._kfac_coefficients
+        return state
+
+    def __setstate__(self, state_dict):
+        super().__setstate__(state_dict)
+        self._kfac_coefficients = state_dict["_kfac_coefficients"]
+
     def get_device(self):
         return next(iter(self.data[1].values())).device
 
@@ -1551,10 +1560,8 @@ class PMatLowRank(PMatAbstract):
 
         if solve in ["default", "solve"]:
             if rcond is not None:
-                raise NotImplementedError(
-                    """rcond is not supported with default solve,
-                     use solve='eigendecomposition' instead."""
-                )
+                raise NotImplementedError("""rcond is not supported with default solve,
+                     use solve='eigendecomposition' instead.""")
             gram_solution = torch.cholesky_solve(
                 torch.mv(self.data.view(-1, self.data.size(-1)), dw).view(-1, 1),
                 self._gram_cholesky(regul),
@@ -1587,10 +1594,8 @@ class PMatLowRank(PMatAbstract):
 
         if solve in ["default", "solve"]:
             if rcond is not None:
-                raise NotImplementedError(
-                    """rcond is not supported with default solve,
-                     using solve='eigendecomposition' instead."""
-                )
+                raise NotImplementedError("""rcond is not supported with default solve,
+                     using solve='eigendecomposition' instead.""")
             gram_solutions = torch.cholesky_solve(
                 torch.mm(self.data.view(-1, self.data.size(-1)), J.t()),
                 self._gram_cholesky(regul),

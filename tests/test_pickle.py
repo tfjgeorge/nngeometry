@@ -1,7 +1,7 @@
 import pickle as pkl
 
 import pytest
-
+import torch
 from tasks import get_conv_gn_task, get_conv_task
 from utils import check_tensors
 
@@ -10,12 +10,12 @@ from nngeometry.object.pspace import (
     PMatBlockDiag,
     PMatDense,
     PMatDiag,
+    PMatEKFAC,
+    PMatEKFACBlockDiag,
     PMatLowRank,
     PMatQuasiDiag,
-    PMatEKFACBlockDiag,
-    PMatEKFAC,
 )
-from nngeometry.object.vector import PVector
+from nngeometry.object.vector import PVector, random_pvector
 
 
 def test_layercollection_pkl():
@@ -53,7 +53,6 @@ def test_PMat_pickle():
         PMatBlockDiag,
         PMatLowRank,
         PMatQuasiDiag,
-        PMatEKFACBlockDiag,
     ]:
         PMat = repr(generator=generator, examples=loader, layer_collection=lc)
 
@@ -63,13 +62,45 @@ def test_PMat_pickle():
         with open("/tmp/PMat.pkl", "rb") as f:
             PMat_pkl = pkl.load(f)
 
-        if hasattr(PMat, "update_diag"):
-            # do something about dummy generator ?
-            with pytest.raises(AttributeError):
-                PMat_pkl.update_diag(loader)
-                # PMat.update_diag(loader)
-
         check_tensors(PMat.to_torch(), PMat_pkl.to_torch())
+
+
+def test_PMat_pickle_EKFAC():
+    loader, lc, parameters, model, function = get_conv_task()
+
+    generator = TorchHooksJacobianBackend(
+        model=model,
+        function=function,
+    )
+
+    v = random_pvector(lc)
+
+    for repr in [
+        PMatEKFACBlockDiag,
+        PMatEKFAC,
+    ]:
+        PMat = repr(generator=generator, examples=loader, layer_collection=lc)
+        PMat2 = repr(generator=generator, examples=loader, layer_collection=lc)
+        PMat2.update_diag(loader)
+
+        with open("/tmp/PMat.pkl", "wb") as f:
+            pkl.dump(PMat, f)
+        with open("/tmp/PMat2.pkl", "wb") as f:
+            pkl.dump(PMat2, f)
+
+        with open("/tmp/PMat.pkl", "rb") as f:
+            PMat_pkl = pkl.load(f)
+        with open("/tmp/PMat2.pkl", "rb") as f:
+            PMat2_pkl = pkl.load(f)
+
+        with pytest.raises(AttributeError):
+            PMat_pkl.update_diag(loader)
+
+        torch.testing.assert_close(PMat.to_torch(), PMat_pkl.to_torch())
+        torch.testing.assert_close(PMat2.to_torch(), PMat2_pkl.to_torch())
+
+        torch.testing.assert_close(PMat.mv(v).to_torch(), PMat_pkl.mv(v).to_torch())
+        torch.testing.assert_close(PMat2.mv(v).to_torch(), PMat2_pkl.mv(v).to_torch())
 
 
 def test_PVector_pickle():
