@@ -36,7 +36,12 @@ from nngeometry import Jacobian
 from nngeometry.backend import TorchHooksJacobianBackend
 from nngeometry.layercollection import LayerCollection
 from nngeometry.object.fspace import FMatDense
-from nngeometry.object.map import PFMapDense, PFMapImplicit, random_pfmap
+from nngeometry.object.map import (
+    PFMapDense,
+    PFMapFactored,
+    PFMapImplicit,
+    random_pfmap,
+)
 from nngeometry.object.pspace import (
     PMatBlockDiag,
     PMatDense,
@@ -89,14 +94,15 @@ def make_test_deterministic():
     yield
 
 
-def test_jacobian_pushforward_dense_linear():
+@pytest.mark.parametrize("pfmap_class", [PFMapDense, PFMapFactored])
+def test_jacobian_pushforward_dense_linear(pfmap_class):
     for get_task in linear_tasks:
         loader, lc, parameters, model, function = get_task()
         generator = TorchHooksJacobianBackend(
             model=model,
             function=function,
         )
-        push_forward = PFMapDense(
+        push_forward = pfmap_class(
             generator=generator, examples=loader, layer_collection=lc
         )
         dw = random_pvector(layer_collection=lc, device=device)
@@ -110,14 +116,15 @@ def test_jacobian_pushforward_dense_linear():
         check_tensors(output_after - output_before, doutput_lin.to_torch().t())
 
 
-def test_jacobian_pushforward_dense_nonlinear():
+@pytest.mark.parametrize("pfmap_class", [PFMapDense, PFMapFactored])
+def test_jacobian_pushforward_dense_nonlinear(pfmap_class):
     for get_task in nonlinear_tasks:
         loader, lc, parameters, model, function = get_task()
         generator = TorchHooksJacobianBackend(
             model=model,
             function=function,
         )
-        push_forward = PFMapDense(
+        push_forward = pfmap_class(
             generator=generator, examples=loader, layer_collection=lc
         )
         dw = random_pvector(layer_collection=lc, device=device)
@@ -139,13 +146,16 @@ def test_jacobian_pushforward_dense_nonlinear():
 
 
 @pytest.mark.parametrize("single_layer", ["head_layer", "embedding_layer"])
-def test_jacobian_pushforward_dense_tied_weights_single(single_layer):
+@pytest.mark.parametrize("pfmap_class", [PFMapDense, PFMapFactored])
+def test_jacobian_pushforward_dense_tied_weights_single(single_layer, pfmap_class):
     loader, _, _, model, function = get_tied_weights_task()
     lc = LayerCollection()
     layer_module = getattr(model, single_layer)
     lc.add_layer_from_model(model, layer_module)
     generator = TorchHooksJacobianBackend(model=model, function=function)
-    push_forward = PFMapDense(generator=generator, examples=loader, layer_collection=lc)
+    push_forward = pfmap_class(
+        generator=generator, examples=loader, layer_collection=lc
+    )
     dw = random_pvector(layer_collection=lc, device=device)
     dw = 1e-5 / dw.norm() * dw
 
@@ -164,13 +174,14 @@ def test_jacobian_pushforward_dense_tied_weights_single(single_layer):
 
 
 @pytest.mark.parametrize("single_layer", ["head_layer", "embedding_layer"])
-def test_jacobian_pullback_dense_tied_weights_single(single_layer):
+@pytest.mark.parametrize("pfmap_class", [PFMapDense, PFMapFactored])
+def test_jacobian_pullback_dense_tied_weights_single(single_layer, pfmap_class):
     loader, _, _, model, function = get_tied_weights_task()
     lc = LayerCollection()
     layer_module = getattr(model, single_layer)
     lc.add_layer_from_model(model, layer_module)
     generator = TorchHooksJacobianBackend(model=model, function=function)
-    pull_back = PFMapDense(generator=generator, examples=loader, layer_collection=lc)
+    pull_back = pfmap_class(generator=generator, examples=loader, layer_collection=lc)
     dw = random_pvector(layer_collection=lc, device=device)
     dw = 1e-5 / dw.norm() * dw
 
@@ -182,7 +193,8 @@ def test_jacobian_pullback_dense_tied_weights_single(single_layer):
     )
 
 
-def test_jacobian_pushforward_dense_lazy():
+@pytest.mark.parametrize("pfmap_class", [PFMapDense, PFMapFactored])
+def test_jacobian_pushforward_dense_lazy(pfmap_class):
     loader, _, parameters, model, function = get_lazy_fullyconnect_task()
 
     with pytest.raises(Exception, match="do with layer LazyLinear"):
@@ -195,7 +207,9 @@ def test_jacobian_pushforward_dense_lazy():
         model=model,
         function=function,
     )
-    push_forward = PFMapDense(generator=generator, examples=loader, layer_collection=lc)
+    push_forward = pfmap_class(
+        generator=generator, examples=loader, layer_collection=lc
+    )
     dw = random_pvector(layer_collection=lc, device=device)
     dw = 1e-5 / dw.norm() * dw
 
@@ -214,14 +228,15 @@ def test_jacobian_pushforward_dense_lazy():
     )
 
 
-def test_jacobian_pushforward_implicit():
+@pytest.mark.parametrize("pfmap_class", [PFMapDense, PFMapFactored])
+def test_jacobian_pushforward_implicit(pfmap_class):
     for get_task in linear_tasks:
         loader, lc, parameters, model, function = get_task()
         generator = TorchHooksJacobianBackend(
             model=model,
             function=function,
         )
-        dense_push_forward = PFMapDense(
+        dense_push_forward = pfmap_class(
             generator=generator, examples=loader, layer_collection=lc
         )
         implicit_push_forward = PFMapImplicit(
@@ -238,17 +253,18 @@ def test_jacobian_pushforward_implicit():
         )
 
 
-def test_jacobian_pullback_dense():
+@pytest.mark.parametrize("pfmap_class", [PFMapDense, PFMapFactored])
+def test_jacobian_pullback_dense(pfmap_class):
     for get_task in linear_tasks:
         loader, lc, parameters, model, function = get_task()
         generator = TorchHooksJacobianBackend(
             model=model,
             function=function,
         )
-        pull_back = PFMapDense(
+        pull_back = pfmap_class(
             generator=generator, examples=loader, layer_collection=lc
         )
-        push_forward = PFMapDense(
+        push_forward = pfmap_class(
             generator=generator, examples=loader, layer_collection=lc
         )
         dw = random_pvector(layer_collection=lc, device=device)
@@ -261,7 +277,8 @@ def test_jacobian_pullback_dense():
         )
 
 
-def test_jacobian_fdense_vs_pullback():
+@pytest.mark.parametrize("pfmap_class", [PFMapDense, PFMapFactored])
+def test_jacobian_fdense_vs_pullback(pfmap_class):
     for get_task in linear_tasks + nonlinear_tasks:
         for centering in [True, False]:
             loader, lc, parameters, model, function = get_task()
@@ -270,7 +287,7 @@ def test_jacobian_fdense_vs_pullback():
                 function=function,
                 centering=centering,
             )
-            pull_back = PFMapDense(
+            pull_back = pfmap_class(
                 generator=generator, examples=loader, layer_collection=lc
             )
             FMat_dense = FMatDense(
@@ -419,7 +436,8 @@ def test_jacobian_eigendecomposition_plowrank():
             pmat_lowrank.compute_eigendecomposition(impl="stupid")
 
 
-def test_jacobian_pdense_vs_pushforward():
+@pytest.mark.parametrize("pfmap_class", [PFMapDense, PFMapFactored])
+def test_jacobian_pdense_vs_pushforward(pfmap_class):
     # NB: sometimes the test with centering=True do not pass,
     # which is probably due to the way we compute centering
     # for PMatDense: E[x^2] - (Ex)^2 is notoriously not numerically stable
@@ -431,10 +449,10 @@ def test_jacobian_pdense_vs_pushforward():
                 function=function,
                 centering=centering,
             )
-            push_forward = PFMapDense(
+            push_forward = pfmap_class(
                 generator=generator, examples=loader, layer_collection=lc
             )
-            pull_back = PFMapDense(
+            pull_back = pfmap_class(
                 generator=generator, data=push_forward.data, layer_collection=lc
             )
             PMat_dense = PMatDense(
@@ -470,7 +488,8 @@ def test_jacobian_pdense_vs_pushforward():
             )
 
 
-def test_jacobian_pdense():
+@pytest.mark.parametrize("pfmap_class", [PFMapDense, PFMapFactored])
+def test_jacobian_pdense(pfmap_class):
     for get_task in nonlinear_tasks:
         for centering in [True, False]:
             loader, lc, parameters, model, function = get_task()
@@ -532,7 +551,7 @@ def test_jacobian_pdense():
             stacked_v = torch.stack([c**i * dw.to_torch() for i in range(6)]).reshape(
                 2, 3, -1
             )
-            jaco = PFMapDense(
+            jaco = pfmap_class(
                 generator=generator,
                 data=stacked_mv + regul * stacked_v,
                 layer_collection=lc,
@@ -712,7 +731,8 @@ def test_jacobian_pblockdiag_vs_pdense():
             )
 
 
-def test_jacobian_pblockdiag():
+@pytest.mark.parametrize("pfmap_class", [PFMapDense, PFMapFactored])
+def test_jacobian_pblockdiag(pfmap_class):
     for get_task in nonlinear_tasks:
         loader, lc, parameters, model, function = get_task()
         generator = TorchHooksJacobianBackend(
@@ -769,7 +789,7 @@ def test_jacobian_pblockdiag():
         stacked_v = torch.stack([c**i * dw.to_torch() for i in range(6)]).reshape(
             2, 3, -1
         )
-        jaco = PFMapDense(
+        jaco = pfmap_class(
             generator=generator,
             data=stacked_mv + regul * stacked_v,
             layer_collection=lc,

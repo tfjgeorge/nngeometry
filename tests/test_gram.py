@@ -1,15 +1,11 @@
 import pytest
 import torch
-from tasks import (
-    get_conv_gn_task,
-    get_conv_task,
-    get_fullyconnect_task,
-)
+from tasks import get_conv_gn_task, get_conv_task, get_fullyconnect_task
 from utils import check_ratio
 
 from nngeometry import GramMatrix, Jacobian
 from nngeometry.object.fspace import FMatDense
-from nngeometry.object.map import PFMapDense, random_pfmap
+from nngeometry.object.map import PFMapDense, PFMapFactored, random_pfmap
 from nngeometry.object.vector import random_fvector
 
 nonlinear_tasks = [get_conv_gn_task, get_fullyconnect_task, get_conv_task]
@@ -25,6 +21,13 @@ def test_gram_vs_jacobian():
             loader=loader,
             layer_collection=lc,
             representation=PFMapDense,
+        )
+        jacobian_factored = Jacobian(
+            model=model,
+            function=function,
+            loader=loader,
+            layer_collection=lc,
+            representation=PFMapFactored,
         )
         gram = GramMatrix(
             model=model,
@@ -52,12 +55,16 @@ def test_gram_vs_jacobian():
 
         # solve
         df1 = random_fvector(jacobian.size(1), jacobian.size(0))
-        J = random_pfmap(lc, (jacobian.size(1), jacobian.size(0)))
         torch.testing.assert_close(
             (gram.solve(df1, 1e-3)).to_torch(), (gram.inv(1e-3) @ df1).to_torch()
         )
         torch.testing.assert_close(
-            (gram.solve(J, 1e-3)).to_torch(), (gram.inv(1e-3) @ J).to_torch()
+            (gram.solve(jacobian, 1e-3)).to_torch(),
+            (gram.inv(1e-3) @ jacobian).to_torch(),
+        )
+        torch.testing.assert_close(
+            (gram.solve(jacobian_factored, 1e-3)).to_torch(),
+            (gram.inv(1e-3) @ jacobian_factored).to_torch(),
         )
         with pytest.raises(NotImplementedError):
             gram.solve(gram, solve="prout")

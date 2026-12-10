@@ -4,7 +4,7 @@ from tasks import get_conv_gn_task, get_conv_task, get_fullyconnect_task
 from utils import check_tensors
 
 from nngeometry.backend import TorchHooksJacobianBackend
-from nngeometry.object.map import PFMapDense, random_pfmap
+from nngeometry.object.map import PFMapDense, PFMapFactored, random_pfmap
 from nngeometry.object.pspace import PMatBlockDiag, PMatDense, PMatDiag
 from nngeometry.object.vector import random_pvector
 
@@ -108,13 +108,16 @@ def test_blockdiag():
         check_tensors(torch.mm(M_blockdiag1_tensor, M_blockdiag2_tensor), prod_tensor)
 
 
-def test_pfmap():
+@pytest.mark.parametrize("pfmap_class", [PFMapDense, PFMapFactored])
+def test_pfmap(pfmap_class):
     for get_task in nonlinear_tasks:
         loader, lc, parameters, model1, function1 = get_task()
         _, _, _, model2, function2 = get_task()
 
         generator1 = TorchHooksJacobianBackend(model=model1, function=function1)
-        pfmap1 = PFMapDense(generator=generator1, examples=loader, layer_collection=lc)
+        pfmap1 = pfmap_class(
+            generator=generator1, examples=loader, layer_collection=lc
+        )
         pfmap2 = random_pfmap(
             layer_collection=lc, output_size=(pfmap1.size(0), pfmap1.size(1))
         )

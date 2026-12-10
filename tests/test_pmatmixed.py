@@ -1,14 +1,16 @@
+import pytest
 import torch
 from tasks import device, get_conv_bn_task
 
 from nngeometry.layercollection import Conv2dLayer, LayerCollection, LinearLayer
 from nngeometry.metrics import FIM
-from nngeometry.object.map import PFMapDense, random_pfmap
+from nngeometry.object.map import PFMapDense, PFMapFactored, random_pfmap
 from nngeometry.object.pspace import PMatEKFACBlockDiag
 from nngeometry.object.vector import random_pvector
 
 
-def test_pmatmixed_ekfac():
+@pytest.mark.parametrize("pfmap_class", [PFMapDense, PFMapFactored])
+def test_pmatmixed_ekfac(pfmap_class):
     for get_task in [get_conv_bn_task]:
         for i in range(2):
             loader, lc, parameters, model, function = get_task()
@@ -56,7 +58,7 @@ def test_pmatmixed_ekfac():
             stacked_v = torch.stack([c**i * v.to_torch() for i in range(6)]).reshape(
                 2, 3, -1
             )
-            jaco = PFMapDense(
+            jaco = pfmap_class(
                 generator=pmat_mixed.generator,
                 data=stacked_mv + regul * stacked_v,
                 layer_collection=lc,
