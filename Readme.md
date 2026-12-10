@@ -7,7 +7,7 @@ NNGeometry allows you to:
  - compute finite-width **Neural Tangent Kernels** evaluated on a set of examples (`GramMatrix`), even for multiple output functions.
  - compute **per-examples jacobians** of the loss w.r.t network parameters (`Jacobian`), or of any function such as the network's output.
  - easily and efficiently compute linear algebra operations involving these matrices **regardless of their approximation**.
- - compute **implicit** operations on these matrices, that do not require explicitely storing large matrices that would not fit in memory.
+ - compute **implicit** operations on these matrices, that do not require explicitly storing large matrices that would not fit in memory.
 
 It offers a high level abstraction over the parameter and function spaces described by neural networks. As a simple example, a parameter space vector `PVector` actually contains weight matrices, bias vectors, or convolutions kernels of the whole neural network (a set of tensors). Using NNGeometry's API, performing a step in parameter space (e.g. an update of your favorite optimization algorithm) is abstracted as a python addition: `w_next = w_previous + epsilon * delta_w`.
 
