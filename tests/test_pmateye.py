@@ -8,7 +8,8 @@ from nngeometry.object.pspace import PMatEye
 from nngeometry.object.vector import random_pvector
 
 
-def test_pmateye():
+@pytest.mark.parametrize("norm_order", [-2, 2, "fro"])
+def test_pmateye(norm_order):
     get_task = get_conv_bn_task
 
     loader, lc, parameters, model, function = get_task()
@@ -19,13 +20,12 @@ def test_pmateye():
         dense_torch = pmat_eye.to_torch()
 
         torch.testing.assert_close(torch.trace(dense_torch), pmat_eye.trace())
-        for ord in [-2, 2, "fro"]:
-            torch.testing.assert_close(
-                torch.linalg.norm(dense_torch, ord=ord),
-                pmat_eye.norm(ord),
-                atol=1e-4,
-                rtol=1e-4,
-            )
+        torch.testing.assert_close(
+            torch.linalg.norm(dense_torch, ord=norm_order),
+            pmat_eye.norm(norm_order),
+            atol=1e-4,
+            rtol=1e-4,
+        )
         with pytest.raises(RuntimeError):
             pmat_eye.norm("prout")
 

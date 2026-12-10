@@ -15,25 +15,24 @@ class SimpleModel(th.nn.Module):
         return th.nn.Softmax(dim=-1)(self.fc2(self.fc1(x)))
 
 
-def test_same_dtype():
+@pytest.mark.parametrize("PMatType", [PMatDense, PMatDiag])
+def test_same_dtype(PMatType):
     model = SimpleModel(dtype1=th.float32, dtype2=th.float64)
     dataset = th.utils.data.TensorDataset(
         th.randn(100, 10, dtype=th.float64), th.randint(0, 2, (100,))
     )
     loader = th.utils.data.DataLoader(dataset, batch_size=10)
 
-    for PMatType in [PMatDense, PMatDiag]:
-        with pytest.raises(ValueError):
-            FIM(model, loader, PMatType, variant="classif_logits")
-
-
-def test_dtypes():
-    for dtype in [th.float32, th.float64]:
-        model = SimpleModel(dtype1=dtype, dtype2=dtype)
-        dataset = th.utils.data.TensorDataset(
-            th.randn(100, 10, dtype=dtype), th.randint(0, 2, (100,))
-        )
-        loader = th.utils.data.DataLoader(dataset, batch_size=10)
-
-    for PMatType in [PMatDense, PMatDiag, PMatKFAC, PMatEKFAC]:
+    with pytest.raises(ValueError):
         FIM(model, loader, PMatType, variant="classif_logits")
+
+
+@pytest.mark.parametrize("dtype", [th.float32, th.float64])
+@pytest.mark.parametrize("PMatType", [PMatDense, PMatDiag, PMatKFAC, PMatEKFAC])
+def test_dtypes(dtype, PMatType):
+    model = SimpleModel(dtype1=dtype, dtype2=dtype)
+    dataset = th.utils.data.TensorDataset(
+        th.randn(100, 10, dtype=dtype), th.randint(0, 2, (100,))
+    )
+    loader = th.utils.data.DataLoader(dataset, batch_size=10)
+    FIM(model, loader, PMatType, variant="classif_logits")

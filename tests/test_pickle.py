@@ -39,7 +39,18 @@ def test_layercollection_eq():
     assert lc != lc_different
 
 
-def test_PMat_pickle():
+@pytest.mark.parametrize(
+    "matrix_type",
+    [
+        PMatDense,
+        PMatDiag,
+        PMatBlockDiag,
+        PMatLowRank,
+        PMatQuasiDiag,
+        PMatEKFACBlockDiag,
+    ],
+)
+def test_PMat_pickle(matrix_type):
     loader, lc, parameters, model, function = get_conv_task()
 
     generator = TorchHooksJacobianBackend(
@@ -47,29 +58,21 @@ def test_PMat_pickle():
         function=function,
     )
 
-    for repr in [
-        PMatDense,
-        PMatDiag,
-        PMatBlockDiag,
-        PMatLowRank,
-        PMatQuasiDiag,
-        PMatEKFACBlockDiag,
-    ]:
-        PMat = repr(generator=generator, examples=loader, layer_collection=lc)
+    PMat = matrix_type(generator=generator, examples=loader, layer_collection=lc)
 
-        with open("/tmp/PMat.pkl", "wb") as f:
-            pkl.dump(PMat, f)
+    with open("/tmp/PMat.pkl", "wb") as f:
+        pkl.dump(PMat, f)
 
-        with open("/tmp/PMat.pkl", "rb") as f:
-            PMat_pkl = pkl.load(f)
+    with open("/tmp/PMat.pkl", "rb") as f:
+        PMat_pkl = pkl.load(f)
 
-        if hasattr(PMat, "update_diag"):
-            # do something about dummy generator ?
-            with pytest.raises(AttributeError):
-                PMat_pkl.update_diag(loader)
-                # PMat.update_diag(loader)
+    if hasattr(PMat, "update_diag"):
+        # do something about dummy generator ?
+        with pytest.raises(AttributeError):
+            PMat_pkl.update_diag(loader)
+            # PMat.update_diag(loader)
 
-        check_tensors(PMat.to_torch(), PMat_pkl.to_torch())
+    check_tensors(PMat.to_torch(), PMat_pkl.to_torch())
 
 
 def test_PVector_pickle():

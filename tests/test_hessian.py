@@ -32,138 +32,138 @@ def make_test_deterministic():
 
 
 @pytest.mark.parametrize("representation", [PMatDense, PMatImplicit])
-def test_hessian_vs_FIM(representation):
-    for get_task in linear_tasks:
-        loader, lc, parameters, model, _ = get_task()
-        model.train()
+@pytest.mark.parametrize("get_task", linear_tasks)
+def test_hessian_vs_FIM(representation, get_task):
+    loader, lc, parameters, model, _ = get_task()
+    model.train()
 
-        F = FIM(
-            layer_collection=lc,
-            model=model,
-            loader=loader,
-            variant="classif_logits",
-            representation=representation,
-            function=lambda *d: model(to_device(d[0])),
-        )
+    F = FIM(
+        layer_collection=lc,
+        model=model,
+        loader=loader,
+        variant="classif_logits",
+        representation=representation,
+        function=lambda *d: model(to_device(d[0])),
+    )
 
-        def f(y_pred, y):
-            return torch.nn.functional.cross_entropy(y_pred, y, reduction="sum")
+    def f(y_pred, y):
+        return torch.nn.functional.cross_entropy(y_pred, y, reduction="sum")
 
-        H = Hessian(
-            layer_collection=lc,
-            model=model,
-            loader=loader,
-            representation=representation,
-            function=f,
-        )
-        n_examples = len(loader.sampler)
+    H = Hessian(
+        layer_collection=lc,
+        model=model,
+        loader=loader,
+        representation=representation,
+        function=f,
+    )
+    n_examples = len(loader.sampler)
 
-        if isinstance(representation, PMatDense):
-            torch.testing.assert_close(F.to_torch(), H.to_torch() / n_examples)
+    if isinstance(representation, PMatDense):
+        torch.testing.assert_close(F.to_torch(), H.to_torch() / n_examples)
 
-        dw = random_pvector(lc)
+    dw = random_pvector(lc)
+    torch.testing.assert_close(
+        F.mv(dw).to_torch(), H.mv(dw).to_torch() / n_examples
+    )
+
+    x = random_pfmap(lc, (10, 100))
+    h_mmap = H.mmap(x)
+    f_mmap = F.mmap(x)
+    for layer_id, layer in lc.layers.items():
         torch.testing.assert_close(
-            F.mv(dw).to_torch(), H.mv(dw).to_torch() / n_examples
+            h_mmap.to_torch_layer(layer_id)[0] / n_examples,
+            f_mmap.to_torch_layer(layer_id)[0],
         )
-
-        x = random_pfmap(lc, (10, 100))
-        h_mmap = H.mmap(x)
-        f_mmap = F.mmap(x)
-        for layer_id, layer in lc.layers.items():
+        if layer.has_bias():
             torch.testing.assert_close(
-                h_mmap.to_torch_layer(layer_id)[0] / n_examples,
-                f_mmap.to_torch_layer(layer_id)[0],
+                h_mmap.to_torch_layer(layer_id)[1] / n_examples,
+                f_mmap.to_torch_layer(layer_id)[1],
             )
-            if layer.has_bias():
-                torch.testing.assert_close(
-                    h_mmap.to_torch_layer(layer_id)[1] / n_examples,
-                    f_mmap.to_torch_layer(layer_id)[1],
-                )
 
 
-def test_Hdense_vs_Himplicit():
-    for get_task in linear_tasks + nonlinear_tasks:
-        loader, lc, parameters, model, function = get_task()
-        model.train()
+@pytest.mark.parametrize("get_task", linear_tasks + nonlinear_tasks)
+def test_Hdense_vs_Himplicit(get_task):
+    loader, lc, parameters, model, function = get_task()
+    model.train()
 
-        def f(y_pred, y):
-            return torch.nn.functional.cross_entropy(y_pred, y, reduction="sum")
+    def f(y_pred, y):
+        return torch.nn.functional.cross_entropy(y_pred, y, reduction="sum")
 
-        H_dense = Hessian(
-            layer_collection=lc,
-            model=model,
-            loader=loader,
-            representation=PMatDense,
-            function=f,
-        )
+    H_dense = Hessian(
+        layer_collection=lc,
+        model=model,
+        loader=loader,
+        representation=PMatDense,
+        function=f,
+    )
 
-        H_implicit = Hessian(
-            layer_collection=lc,
-            model=model,
-            loader=loader,
-            representation=PMatImplicit,
-            function=f,
-        )
+    H_implicit = Hessian(
+        layer_collection=lc,
+        model=model,
+        loader=loader,
+        representation=PMatImplicit,
+        function=f,
+    )
 
-        dw = random_pvector(lc)
+    dw = random_pvector(lc)
+    torch.testing.assert_close(
+        H_dense.mv(dw).to_torch(), H_implicit.mv(dw).to_torch()
+    )
+    torch.testing.assert_close(H_dense.vTMv(dw), H_implicit.vTMv(dw))
+
+    with pytest.raises(NotImplementedError):
+        H_implicit.trace()
+
+    x = random_pfmap(lc, (10, 100))
+    dense_mmap = H_dense.mmap(x)
+    imp_mmap = H_implicit.mmap(x)
+    for layer_id, layer in lc.layers.items():
         torch.testing.assert_close(
-            H_dense.mv(dw).to_torch(), H_implicit.mv(dw).to_torch()
+            dense_mmap.to_torch_layer(layer_id)[0],
+            imp_mmap.to_torch_layer(layer_id)[0],
         )
-        torch.testing.assert_close(H_dense.vTMv(dw), H_implicit.vTMv(dw))
-
-        with pytest.raises(NotImplementedError):
-            H_implicit.trace()
-
-        x = random_pfmap(lc, (10, 100))
-        dense_mmap = H_dense.mmap(x)
-        imp_mmap = H_implicit.mmap(x)
-        for layer_id, layer in lc.layers.items():
+        if layer.has_bias():
             torch.testing.assert_close(
-                dense_mmap.to_torch_layer(layer_id)[0],
-                imp_mmap.to_torch_layer(layer_id)[0],
+                dense_mmap.to_torch_layer(layer_id)[1],
+                imp_mmap.to_torch_layer(layer_id)[1],
             )
-            if layer.has_bias():
-                torch.testing.assert_close(
-                    dense_mmap.to_torch_layer(layer_id)[1],
-                    imp_mmap.to_torch_layer(layer_id)[1],
-                )
 
 
-def test_H_vs_linearization():
+@pytest.mark.parametrize("get_task", nonlinear_tasks)
+def test_H_vs_linearization(get_task):
     step = 1e-5
 
-    for get_task in nonlinear_tasks:
-        loader, lc, parameters, model, function = get_task()
-        model.train()
+    loader, lc, parameters, model, function = get_task()
+    model.train()
 
-        def f(y_pred, y):
-            return torch.nn.functional.cross_entropy(y_pred, y, reduction="sum")
+    def f(y_pred, y):
+        return torch.nn.functional.cross_entropy(y_pred, y, reduction="sum")
 
-        H = Hessian(
-            layer_collection=lc,
-            model=model,
-            loader=loader,
-            representation=PMatDense,
-            function=f,
-        )
+    H = Hessian(
+        layer_collection=lc,
+        model=model,
+        loader=loader,
+        representation=PMatDense,
+        function=f,
+    )
 
-        X, y = loader.dataset.tensors
-        loss = torch.nn.functional.cross_entropy(model(X), y, reduction="sum")
+    X, y = loader.dataset.tensors
+    loss = torch.nn.functional.cross_entropy(model(X), y, reduction="sum")
 
-        params = PVector.from_model(model=model, layer_collection=lc)
+    params = PVector.from_model(model=model, layer_collection=lc)
 
-        grad_before = grad(loss, params)
+    grad_before = grad(loss, params)
 
-        dw = random_pvector(lc, device=device)
-        dw = step / dw.norm() * dw
+    dw = random_pvector(lc, device=device)
+    dw = step / dw.norm() * dw
 
-        update_model(parameters, dw.to_torch())
+    update_model(parameters, dw.to_torch())
 
-        loss = torch.nn.functional.cross_entropy(model(X), y, reduction="sum")
-        grad_after = grad(loss, params)
+    loss = torch.nn.functional.cross_entropy(model(X), y, reduction="sum")
+    grad_after = grad(loss, params)
 
-        delta = H.mv(dw)
+    delta = H.mv(dw)
 
-        torch.testing.assert_close(
-            (grad_after - grad_before).to_torch(), delta.to_torch()
-        )
+    torch.testing.assert_close(
+        (grad_after - grad_before).to_torch(), delta.to_torch()
+    )

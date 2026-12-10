@@ -22,107 +22,107 @@ def make_test_deterministic():
     yield
 
 
-def test_diag():
-    for get_task in nonlinear_tasks:
-        loader, lc, parameters, model1, function1 = get_task()
-        _, _, _, model2, function2 = get_task()
+@pytest.mark.parametrize("get_task", nonlinear_tasks)
+def test_diag(get_task):
+    loader, lc, parameters, model1, function1 = get_task()
+    _, _, _, model2, function2 = get_task()
 
-        generator1 = TorchHooksJacobianBackend(model=model1, function=function1)
-        generator2 = TorchHooksJacobianBackend(model=model2, function=function2)
-        M_diag1 = PMatDiag(generator=generator1, examples=loader, layer_collection=lc)
-        M_diag2 = PMatDiag(generator=generator2, examples=loader, layer_collection=lc)
+    generator1 = TorchHooksJacobianBackend(model=model1, function=function1)
+    generator2 = TorchHooksJacobianBackend(model=model2, function=function2)
+    M_diag1 = PMatDiag(generator=generator1, examples=loader, layer_collection=lc)
+    M_diag2 = PMatDiag(generator=generator2, examples=loader, layer_collection=lc)
 
-        prod = M_diag1.mm(M_diag2)
+    prod = M_diag1.mm(M_diag2)
 
-        M_diag1_tensor = M_diag1.to_torch()
-        M_diag2_tensor = M_diag2.to_torch()
+    M_diag1_tensor = M_diag1.to_torch()
+    M_diag2_tensor = M_diag2.to_torch()
 
-        prod_tensor = prod.to_torch()
+    prod_tensor = prod.to_torch()
 
-        check_tensors(torch.mm(M_diag1_tensor, M_diag2_tensor), prod_tensor)
-
-
-def test_dense():
-    for get_task in nonlinear_tasks:
-        loader, lc, parameters, model1, function1 = get_task()
-        _, _, _, model2, function2 = get_task()
-
-        generator1 = TorchHooksJacobianBackend(model=model1, function=function1)
-        generator2 = TorchHooksJacobianBackend(model=model2, function=function2)
-        M_dense1 = PMatDense(generator=generator1, examples=loader, layer_collection=lc)
-        M_dense2 = PMatDense(generator=generator2, examples=loader, layer_collection=lc)
-
-        # mm between 2 PMapDense
-        prod = M_dense1.mm(M_dense2)
-
-        M_dense1_tensor = M_dense1.to_torch()
-        M_dense2_tensor = M_dense2.to_torch()
-
-        prod_tensor = prod.to_torch()
-
-        check_tensors(torch.mm(M_dense1_tensor, M_dense2_tensor), prod_tensor)
-
-        ## matmul with pfmap
-        pfmap = random_pfmap(layer_collection=lc, output_size=(3, 4))
-        torch.testing.assert_close(
-            torch.mm(pfmap.to_torch().view(3 * 4, -1), M_dense1_tensor).view(3, 4, -1),
-            (M_dense1 @ pfmap.adjoint()).adjoint().to_torch(),
-        )
-
-        M_dense1 @ pfmap.adjoint()
-        with pytest.raises(TypeError):
-            M_dense1 @ pfmap
-        with pytest.raises(TypeError):
-            pfmap @ M_dense1
-        with pytest.raises(TypeError):
-            pfmap.adjoint() @ M_dense1
-
-        ## matmul with pvector
-        v = random_pvector(layer_collection=lc)
-        torch.testing.assert_close(
-            torch.mv(M_dense1_tensor, v.to_torch()), (M_dense1 @ v).to_torch()
-        )
+    check_tensors(torch.mm(M_diag1_tensor, M_diag2_tensor), prod_tensor)
 
 
-def test_blockdiag():
-    for get_task in nonlinear_tasks:
-        loader, lc, parameters, model1, function1 = get_task()
-        _, _, _, model2, function2 = get_task()
+@pytest.mark.parametrize("get_task", nonlinear_tasks)
+def test_dense(get_task):
+    loader, lc, parameters, model1, function1 = get_task()
+    _, _, _, model2, function2 = get_task()
 
-        generator1 = TorchHooksJacobianBackend(model=model1, function=function1)
-        generator2 = TorchHooksJacobianBackend(model=model2, function=function2)
-        M_blockdiag1 = PMatBlockDiag(
-            generator=generator1, examples=loader, layer_collection=lc
-        )
-        M_blockdiag2 = PMatBlockDiag(
-            generator=generator2, examples=loader, layer_collection=lc
-        )
+    generator1 = TorchHooksJacobianBackend(model=model1, function=function1)
+    generator2 = TorchHooksJacobianBackend(model=model2, function=function2)
+    M_dense1 = PMatDense(generator=generator1, examples=loader, layer_collection=lc)
+    M_dense2 = PMatDense(generator=generator2, examples=loader, layer_collection=lc)
 
-        prod = M_blockdiag1.mm(M_blockdiag2)
+    # mm between 2 PMapDense
+    prod = M_dense1.mm(M_dense2)
 
-        M_blockdiag1_tensor = M_blockdiag1.to_torch()
-        M_blockdiag2_tensor = M_blockdiag2.to_torch()
+    M_dense1_tensor = M_dense1.to_torch()
+    M_dense2_tensor = M_dense2.to_torch()
 
-        prod_tensor = prod.to_torch()
+    prod_tensor = prod.to_torch()
 
-        check_tensors(torch.mm(M_blockdiag1_tensor, M_blockdiag2_tensor), prod_tensor)
+    check_tensors(torch.mm(M_dense1_tensor, M_dense2_tensor), prod_tensor)
+
+    ## matmul with pfmap
+    pfmap = random_pfmap(layer_collection=lc, output_size=(3, 4))
+    torch.testing.assert_close(
+        torch.mm(pfmap.to_torch().view(3 * 4, -1), M_dense1_tensor).view(3, 4, -1),
+        (M_dense1 @ pfmap.adjoint()).adjoint().to_torch(),
+    )
+
+    M_dense1 @ pfmap.adjoint()
+    with pytest.raises(TypeError):
+        M_dense1 @ pfmap
+    with pytest.raises(TypeError):
+        pfmap @ M_dense1
+    with pytest.raises(TypeError):
+        pfmap.adjoint() @ M_dense1
+
+    ## matmul with pvector
+    v = random_pvector(layer_collection=lc)
+    torch.testing.assert_close(
+        torch.mv(M_dense1_tensor, v.to_torch()), (M_dense1 @ v).to_torch()
+    )
 
 
-def test_pfmap():
-    for get_task in nonlinear_tasks:
-        loader, lc, parameters, model1, function1 = get_task()
-        _, _, _, model2, function2 = get_task()
+@pytest.mark.parametrize("get_task", nonlinear_tasks)
+def test_blockdiag(get_task):
+    loader, lc, parameters, model1, function1 = get_task()
+    _, _, _, model2, function2 = get_task()
 
-        generator1 = TorchHooksJacobianBackend(model=model1, function=function1)
-        pfmap1 = PFMapDense(generator=generator1, examples=loader, layer_collection=lc)
-        pfmap2 = random_pfmap(
-            layer_collection=lc, output_size=(pfmap1.size(0), pfmap1.size(1))
-        )
+    generator1 = TorchHooksJacobianBackend(model=model1, function=function1)
+    generator2 = TorchHooksJacobianBackend(model=model2, function=function2)
+    M_blockdiag1 = PMatBlockDiag(
+        generator=generator1, examples=loader, layer_collection=lc
+    )
+    M_blockdiag2 = PMatBlockDiag(
+        generator=generator2, examples=loader, layer_collection=lc
+    )
 
-        torch.testing.assert_close(
-            pfmap1.to_torch() + pfmap2.to_torch(), (pfmap1 + pfmap2).to_torch()
-        )
-        torch.testing.assert_close(1.23 * pfmap1.to_torch(), (1.23 * pfmap1).to_torch())
-        torch.testing.assert_close(
-            pfmap1.to_torch() - pfmap2.to_torch(), (pfmap1 - pfmap2).to_torch()
-        )
+    prod = M_blockdiag1.mm(M_blockdiag2)
+
+    M_blockdiag1_tensor = M_blockdiag1.to_torch()
+    M_blockdiag2_tensor = M_blockdiag2.to_torch()
+
+    prod_tensor = prod.to_torch()
+
+    check_tensors(torch.mm(M_blockdiag1_tensor, M_blockdiag2_tensor), prod_tensor)
+
+
+@pytest.mark.parametrize("get_task", nonlinear_tasks)
+def test_pfmap(get_task):
+    loader, lc, parameters, model1, function1 = get_task()
+    _, _, _, model2, function2 = get_task()
+
+    generator1 = TorchHooksJacobianBackend(model=model1, function=function1)
+    pfmap1 = PFMapDense(generator=generator1, examples=loader, layer_collection=lc)
+    pfmap2 = random_pfmap(
+        layer_collection=lc, output_size=(pfmap1.size(0), pfmap1.size(1))
+    )
+
+    torch.testing.assert_close(
+        pfmap1.to_torch() + pfmap2.to_torch(), (pfmap1 + pfmap2).to_torch()
+    )
+    torch.testing.assert_close(1.23 * pfmap1.to_torch(), (1.23 * pfmap1).to_torch())
+    torch.testing.assert_close(
+        pfmap1.to_torch() - pfmap2.to_torch(), (pfmap1 - pfmap2).to_torch()
+    )

@@ -140,231 +140,242 @@ def make_test_deterministic():
     yield
 
 
-def test_torch_hooks_kfac_vs_pblockdiag():
+@pytest.mark.parametrize(
+    ("get_task", "mult"),
+    [
+        (get_conv1dnet_kfc_task, 3.0),
+        (get_convnet_kfc_task, 15.0),
+        (get_fullyconnect_kfac_task, 1.0),
+    ],
+)
+def test_torch_hooks_kfac_vs_pblockdiag(get_task, mult):
     """
     Compares blockdiag and kfac representation on datasets/architectures
     where they are the same
     """
-    for get_task, mult in zip(
-        [get_conv1dnet_kfc_task, get_convnet_kfc_task, get_fullyconnect_kfac_task],
-        [3.0, 15.0, 1.0],
-    ):
-        loader, lc, parameters, model, function = get_task()
+    loader, lc, parameters, model, function = get_task()
 
-        generator = TorchHooksJacobianBackend(
-            model=model,
-            function=function,
-        )
-        M_kfac = PMatKFAC(generator=generator, examples=loader, layer_collection=lc)
-        M_blockdiag = PMatBlockDiag(
-            generator=generator, examples=loader, layer_collection=lc
-        )
+    generator = TorchHooksJacobianBackend(
+        model=model,
+        function=function,
+    )
+    M_kfac = PMatKFAC(generator=generator, examples=loader, layer_collection=lc)
+    M_blockdiag = PMatBlockDiag(
+        generator=generator, examples=loader, layer_collection=lc
+    )
 
-        G_kfac = M_kfac.to_torch(split_weight_bias=True)
-        G_blockdiag = M_blockdiag.to_torch()
-        torch.testing.assert_close(G_blockdiag, G_kfac * mult)
+    G_kfac = M_kfac.to_torch(split_weight_bias=True)
+    G_blockdiag = M_blockdiag.to_torch()
+    torch.testing.assert_close(G_blockdiag, G_kfac * mult)
 
 
-def test_one_iter_kpsvd_vs_pblockdiag():
+@pytest.mark.parametrize(
+    "get_task",
+    [get_conv1dnet_kfc_task, get_convnet_kfc_task, get_fullyconnect_kfac_task],
+)
+def test_one_iter_kpsvd_vs_pblockdiag(get_task):
     """
     Compares blockdiag and kfac representation on datasets/architectures
     where they are the same
     """
-    for get_task, mult in zip(
-        [get_conv1dnet_kfc_task, get_convnet_kfc_task, get_fullyconnect_kfac_task],
-        [3.0, 15.0, 1.0],
-    ):
-        loader, lc, parameters, model, function = get_task()
+    loader, lc, parameters, model, function = get_task()
 
-        generator = TorchHooksJacobianBackend(
-            model=model,
-            function=function,
-        )
-        M_one_iter_kpsvd = PMatKFAC(
-            generator=generator,
-            examples=loader,
-            layer_collection=lc,
-            strategy="one_iter_kpsvd",
-        )
-        M_blockdiag = PMatBlockDiag(
-            generator=generator, examples=loader, layer_collection=lc
-        )
+    generator = TorchHooksJacobianBackend(
+        model=model,
+        function=function,
+    )
+    M_one_iter_kpsvd = PMatKFAC(
+        generator=generator,
+        examples=loader,
+        layer_collection=lc,
+        strategy="one_iter_kpsvd",
+    )
+    M_blockdiag = PMatBlockDiag(
+        generator=generator, examples=loader, layer_collection=lc
+    )
 
-        G_one_iter_kpsvd = M_one_iter_kpsvd.to_torch(split_weight_bias=True)
-        G_blockdiag = M_blockdiag.to_torch()
-        torch.testing.assert_close(G_blockdiag, G_one_iter_kpsvd)
+    G_one_iter_kpsvd = M_one_iter_kpsvd.to_torch(split_weight_bias=True)
+    G_blockdiag = M_blockdiag.to_torch()
+    torch.testing.assert_close(G_blockdiag, G_one_iter_kpsvd)
 
 
-def test_kfac_vs_one_iter_kpsvd():
+@pytest.mark.parametrize(
+    "get_task",
+    [
+        get_fullyconnect_task,
+        get_embedding_task,
+        get_conv1d_task,
+        get_conv_task,
+        get_linear_3d_task,
+    ],
+)
+def test_kfac_vs_one_iter_kpsvd(get_task):
     """
     Check that the one_iter KPSVD matrix is closer than KFAC to the BlockDiag one in the
     sense of the Frobenius norm
     """
-    for get_task in [
+    loader, lc, parameters, model, function = get_task()
+    model.train()
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+
+    M_kfac = PMatKFAC(
+        generator=generator,
+        examples=loader,
+        layer_collection=lc,
+        strategy="kfac",
+    )
+    M_one_iter_kpsvd = PMatKFAC(
+        generator=generator,
+        examples=loader,
+        layer_collection=lc,
+        strategy="one_iter_kpsvd",
+    )
+    M_blockdiag = PMatBlockDiag(
+        generator=generator, examples=loader, layer_collection=lc
+    )
+
+    assert torch.norm(M_kfac.to_torch() - M_blockdiag.to_torch()) > torch.norm(
+        M_one_iter_kpsvd.to_torch() - M_blockdiag.to_torch()
+    )
+
+
+@pytest.mark.parametrize(
+    "get_task",
+    [
         get_fullyconnect_task,
         get_embedding_task,
         get_conv1d_task,
         get_conv_task,
         get_linear_3d_task,
-    ]:
-        loader, lc, parameters, model, function = get_task()
-        model.train()
-        generator = TorchHooksJacobianBackend(model=model, function=function)
-
-        M_kfac = PMatKFAC(
-            generator=generator,
-            examples=loader,
-            layer_collection=lc,
-            strategy="kfac",
-        )
-        M_one_iter_kpsvd = PMatKFAC(
-            generator=generator,
-            examples=loader,
-            layer_collection=lc,
-            strategy="one_iter_kpsvd",
-        )
-        M_blockdiag = PMatBlockDiag(
-            generator=generator, examples=loader, layer_collection=lc
-        )
-
-        assert torch.norm(M_kfac.to_torch() - M_blockdiag.to_torch()) > torch.norm(
-            M_one_iter_kpsvd.to_torch() - M_blockdiag.to_torch()
-        )
-
-
-def test_kpsvd_update():
+    ],
+)
+@pytest.mark.parametrize("strategy", ["kfac", "one_iter_kpsvd"])
+def test_kpsvd_update(get_task, strategy):
     """
     Check that KPSVD updates bring KFAC closer to the BlockDiag one in the
     sense of the Frobenius norm
     """
-    for get_task in [
-        get_fullyconnect_task,
-        get_embedding_task,
-        get_conv1d_task,
-        get_conv_task,
-        get_linear_3d_task,
-    ]:
-        loader, lc, parameters, model, function = get_task()
-        model.train()
-        generator = TorchHooksJacobianBackend(model=model, function=function)
+    loader, lc, parameters, model, function = get_task()
+    model.train()
+    generator = TorchHooksJacobianBackend(model=model, function=function)
 
-        M_blockdiag = PMatBlockDiag(
-            generator=generator, examples=loader, layer_collection=lc
-        )
-        for strategy in ["kfac", "one_iter_kpsvd"]:
-            M_prev = PMatKFAC(
-                generator=generator,
-                examples=loader,
-                layer_collection=lc,
-                strategy=strategy,
-            )
-            for _ in range(4):
-                norm_prev = torch.norm(M_prev.to_torch() - M_blockdiag.to_torch())
-                M_prev.update_kpsvd(loader)
-                norm_next = torch.norm(M_prev.to_torch() - M_blockdiag.to_torch())
+    M_blockdiag = PMatBlockDiag(
+        generator=generator, examples=loader, layer_collection=lc
+    )
+    M_prev = PMatKFAC(
+        generator=generator,
+        examples=loader,
+        layer_collection=lc,
+        strategy=strategy,
+    )
+    for _ in range(4):
+        norm_prev = torch.norm(M_prev.to_torch() - M_blockdiag.to_torch())
+        M_prev.update_kpsvd(loader)
+        norm_next = torch.norm(M_prev.to_torch() - M_blockdiag.to_torch())
 
-                assert norm_prev > norm_next or torch.isclose(norm_prev, norm_next)
+        assert norm_prev > norm_next or torch.isclose(norm_prev, norm_next)
 
 
-def test_kfac():
-    for get_task in [
+@pytest.mark.parametrize(
+    "get_task",
+    [
         get_embedding_task,
         get_conv1d_task,
         get_fullyconnect_task,
         get_conv_task,
         get_linear_3d_task,
         partial(get_fullyconnect_task, freeze=True),
-    ]:
-        loader, lc, parameters, model, function = get_task()
-        generator = TorchHooksJacobianBackend(model=model, function=function)
-        M_kfac = PMatKFAC(generator=generator, examples=loader, layer_collection=lc)
-        G_kfac_split = M_kfac.to_torch(split_weight_bias=True)
-        G_kfac = M_kfac.to_torch(split_weight_bias=False)
+    ],
+)
+@pytest.mark.parametrize("norm_order", ["fro", 2, -2])
+def test_kfac(get_task, norm_order):
+    loader, lc, parameters, model, function = get_task()
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    M_kfac = PMatKFAC(generator=generator, examples=loader, layer_collection=lc)
+    G_kfac_split = M_kfac.to_torch(split_weight_bias=True)
+    G_kfac = M_kfac.to_torch(split_weight_bias=False)
 
-        # Test trace
-        trace_direct = torch.trace(G_kfac_split)
-        trace_kfac = M_kfac.trace()
-        torch.testing.assert_close(trace_direct, trace_kfac)
+    # Test trace
+    trace_direct = torch.trace(G_kfac_split)
+    trace_kfac = M_kfac.trace()
+    torch.testing.assert_close(trace_direct, trace_kfac)
 
-        # Test norm
-        for ord in ["fro", 2, -2]:
-            norm_direct = torch.linalg.norm(G_kfac, ord=ord)
-            norm_kfac = M_kfac.norm(ord=ord)
-            torch.testing.assert_close(norm_kfac, norm_direct)
+    # Test norm
+    norm_direct = torch.linalg.norm(G_kfac, ord=norm_order)
+    norm_kfac = M_kfac.norm(ord=norm_order)
+    torch.testing.assert_close(norm_kfac, norm_direct)
 
-        with pytest.raises(RuntimeError):
-            M_kfac.norm("prout")
+    with pytest.raises(RuntimeError):
+        M_kfac.norm("prout")
 
-        # Test get_diag
-        torch.testing.assert_close(
-            torch.diag(G_kfac_split), M_kfac.get_diag(split_weight_bias=True)
-        )
+    # Test get_diag
+    torch.testing.assert_close(
+        torch.diag(G_kfac_split), M_kfac.get_diag(split_weight_bias=True)
+    )
 
-        # sample random vector
-        random_v = random_pvector(lc, device)
+    # sample random vector
+    random_v = random_pvector(lc, device)
 
-        # Test mv
-        mv_direct = torch.mv(G_kfac_split, random_v.to_torch())
-        mv_kfac = M_kfac.mv(random_v)
-        torch.testing.assert_close(mv_direct, mv_kfac.to_torch())
+    # Test mv
+    mv_direct = torch.mv(G_kfac_split, random_v.to_torch())
+    mv_kfac = M_kfac.mv(random_v)
+    torch.testing.assert_close(mv_direct, mv_kfac.to_torch())
 
-        # Test vTMv
-        mnorm_kfac = M_kfac.vTMv(random_v)
-        mnorm_direct = torch.dot(mv_direct, random_v.to_torch())
-        torch.testing.assert_close(mnorm_direct, mnorm_kfac)
+    # Test vTMv
+    mnorm_kfac = M_kfac.vTMv(random_v)
+    mnorm_direct = torch.dot(mv_direct, random_v.to_torch())
+    torch.testing.assert_close(mnorm_direct, mnorm_kfac)
 
-        # Test pow
-        M_pow = M_kfac**2
-        torch.testing.assert_close(
-            M_pow.to_torch(),
-            torch.mm(M_kfac.to_torch(), M_kfac.to_torch()),
-            atol=1e-3,
-            rtol=1e-3,
-        )
+    # Test pow
+    M_pow = M_kfac**2
+    torch.testing.assert_close(
+        M_pow.to_torch(),
+        torch.mm(M_kfac.to_torch(), M_kfac.to_torch()),
+        atol=1e-3,
+        rtol=1e-3,
+    )
 
-        # Test rmul
-        torch.testing.assert_close((1.23 * M_kfac).to_torch(), 1.23 * M_kfac.to_torch())
+    # Test rmul
+    torch.testing.assert_close((1.23 * M_kfac).to_torch(), 1.23 * M_kfac.to_torch())
 
-        # Test inverse
-        # We start from a mv vector since it kills its components projected to
-        # the small eigenvalues of KFAC
-        regul = 1e-7
+    # Test inverse
+    # We start from a mv vector since it kills its components projected to
+    # the small eigenvalues of KFAC
+    regul = 1e-7
 
-        mv2 = M_kfac.mv(mv_kfac)
-        kfac_inverse = M_kfac.inv(regul)
-        mv_back = kfac_inverse.mv(mv2 + regul * mv_kfac)
-        torch.testing.assert_close(
-            mv_kfac.to_torch(), mv_back.to_torch(), atol=1e-3, rtol=1e-3
-        )
+    mv2 = M_kfac.mv(mv_kfac)
+    kfac_inverse = M_kfac.inv(regul)
+    mv_back = kfac_inverse.mv(mv2 + regul * mv_kfac)
+    torch.testing.assert_close(
+        mv_kfac.to_torch(), mv_back.to_torch(), atol=1e-3, rtol=1e-3
+    )
 
-        # Test solve
-        mv_back = M_kfac.solve(mv2 + regul * mv_kfac, regul=regul)
-        torch.testing.assert_close(
-            mv_kfac.to_torch(), mv_back.to_torch(), atol=1e-3, rtol=1e-3
-        )
+    # Test solve
+    mv_back = M_kfac.solve(mv2 + regul * mv_kfac, regul=regul)
+    torch.testing.assert_close(
+        mv_kfac.to_torch(), mv_back.to_torch(), atol=1e-3, rtol=1e-3
+    )
 
 
-def test_kfac_mm():
-    for get_task in [get_fullyconnect_task, get_conv_task]:
-        loader, lc, parameters, model1, function1 = get_task()
-        _, _, _, model2, function2 = get_task()
+@pytest.mark.parametrize("get_task", [get_fullyconnect_task, get_conv_task])
+def test_kfac_mm(get_task):
+    loader, lc, parameters, model1, function1 = get_task()
+    _, _, _, model2, function2 = get_task()
 
-        generator1 = TorchHooksJacobianBackend(model=model1, function=function1)
-        generator2 = TorchHooksJacobianBackend(model=model2, function=function2)
+    generator1 = TorchHooksJacobianBackend(model=model1, function=function1)
+    generator2 = TorchHooksJacobianBackend(model=model2, function=function2)
 
-        M_kfac1 = PMatKFAC(generator=generator1, examples=loader, layer_collection=lc)
-        M_kfac2 = PMatKFAC(generator=generator2, examples=loader, layer_collection=lc)
+    M_kfac1 = PMatKFAC(generator=generator1, examples=loader, layer_collection=lc)
+    M_kfac2 = PMatKFAC(generator=generator2, examples=loader, layer_collection=lc)
 
-        prod = M_kfac1.mm(M_kfac2)
+    prod = M_kfac1.mm(M_kfac2)
 
-        M_kfac1_tensor = M_kfac1.to_torch(split_weight_bias=True)
-        M_kfac2_tensor = M_kfac2.to_torch(split_weight_bias=True)
+    M_kfac1_tensor = M_kfac1.to_torch(split_weight_bias=True)
+    M_kfac2_tensor = M_kfac2.to_torch(split_weight_bias=True)
 
-        prod_tensor = prod.to_torch(split_weight_bias=True)
+    prod_tensor = prod.to_torch(split_weight_bias=True)
 
-        torch.testing.assert_close(
-            torch.mm(M_kfac1_tensor, M_kfac2_tensor), prod_tensor
-        )
+    torch.testing.assert_close(torch.mm(M_kfac1_tensor, M_kfac2_tensor), prod_tensor)
 
 
 def test_pspace_kfac_eigendecomposition():

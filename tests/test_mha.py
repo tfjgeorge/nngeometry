@@ -19,27 +19,27 @@ def test_nn_mha_not_supported():
         get_vit_task(torch_attention=True, ignore_unsupported_layers=False)
 
 
-def test_mha_hooks_vs_func():
-    for torch_attention in [True, False]:
-        loader, lc, parameters, model, function = get_vit_task(
-            torch_attention=torch_attention
-        )
-        model.train()
+@pytest.mark.parametrize("torch_attention", [True, False])
+def test_mha_hooks_vs_func(torch_attention):
+    loader, lc, parameters, model, function = get_vit_task(
+        torch_attention=torch_attention
+    )
+    model.train()
 
-        F_hook = PMatImplicit(
-            generator=TorchHooksJacobianBackend(
-                model=model, function=lambda inputs, _: model(inputs)
-            ),
-            examples=loader,
-            layer_collection=lc,
-        )
-        F_func = PMatImplicit(
-            generator=TorchFuncJacobianBackend(
-                model=model, function=lambda predictions, _: predictions
-            ),
-            examples=loader,
-            layer_collection=lc,
-        )
-        dw = random_pvector(lc)
+    F_hook = PMatImplicit(
+        generator=TorchHooksJacobianBackend(
+            model=model, function=lambda inputs, _: model(inputs)
+        ),
+        examples=loader,
+        layer_collection=lc,
+    )
+    F_func = PMatImplicit(
+        generator=TorchFuncJacobianBackend(
+            model=model, function=lambda predictions, _: predictions
+        ),
+        examples=loader,
+        layer_collection=lc,
+    )
+    dw = random_pvector(lc)
 
-        torch.testing.assert_close(F_hook.mv(dw).to_torch(), F_func.mv(dw).to_torch())
+    torch.testing.assert_close(F_hook.mv(dw).to_torch(), F_func.mv(dw).to_torch())
