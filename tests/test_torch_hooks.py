@@ -26,6 +26,7 @@ from tasks import (
     get_linear_fc_task,
     get_small_conv_transpose_task,
     get_small_conv_wn_task,
+    get_tied_weights_task,
     get_vit_task,
 )
 from torch import nn
@@ -135,6 +136,50 @@ def test_jacobian_pushforward_dense_nonlinear():
             doutput_lin.to_torch().t(),
             eps=5e-3,
         )
+
+
+@pytest.mark.parametrize("single_layer", ["head_layer", "embedding_layer"])
+def test_jacobian_pushforward_dense_tied_weights_single(single_layer):
+    loader, _, _, model, function = get_tied_weights_task()
+    lc = LayerCollection()
+    layer_module = getattr(model, single_layer)
+    lc.add_layer_from_model(model, layer_module)
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    push_forward = PFMapDense(generator=generator, examples=loader, layer_collection=lc)
+    dw = random_pvector(layer_collection=lc, device=device)
+    dw = 1e-5 / dw.norm() * dw
+
+    doutput_lin = push_forward.jvp(dw)
+
+    output_before = get_output_vector(loader, function)
+    layer_module.weight = nn.Parameter(layer_module.weight.detach().clone())
+    with torch.no_grad():
+        layer_module.weight.add_(dw.to_dict()[single_layer][0])
+    output_after = get_output_vector(loader, function)
+
+    torch.testing.assert_close(
+        output_after - output_before,
+        doutput_lin.to_torch().t(),
+    )
+
+
+@pytest.mark.parametrize("single_layer", ["head_layer", "embedding_layer"])
+def test_jacobian_pullback_dense_tied_weights_single(single_layer):
+    loader, _, _, model, function = get_tied_weights_task()
+    lc = LayerCollection()
+    layer_module = getattr(model, single_layer)
+    lc.add_layer_from_model(model, layer_module)
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    pull_back = PFMapDense(generator=generator, examples=loader, layer_collection=lc)
+    dw = random_pvector(layer_collection=lc, device=device)
+    dw = 1e-5 / dw.norm() * dw
+
+    doutput_lin = pull_back.jvp(dw)
+    dinput_lin = pull_back.vjp(doutput_lin)
+    torch.testing.assert_close(
+        torch.dot(dw.to_torch(), dinput_lin.to_torch()),
+        torch.norm(doutput_lin.to_torch()) ** 2,
+    )
 
 
 def test_jacobian_pushforward_dense_lazy():
@@ -1281,44 +1326,32 @@ def test_shared_parameters():
 
     lc = LayerCollection()
     lc.add_layer_from_model(model, layer)
-    with pytest.raises(NotImplementedError):
+    with pytest.raises(NotImplementedError, match="Passing"):
         Jacobian(model, (d,), lambda x: model(x), layer_collection=lc)
 
 
 def test_tied_weights():
+    loader, _, _, model, function = get_tied_weights_task()
+    single_layer = LayerCollection()
+    single_layer.add_layer_from_model(model, model.head_layer)
+    # only a single layer, this should work
+    Jacobian(model, loader, function, layer_collection=single_layer)
 
-    embedding_layer = nn.Embedding(10, 3)
-    head_layer = nn.Linear(3, 10, bias=False)
-    head_layer.weight = embedding_layer.weight
-    model = nn.Sequential(embedding_layer, head_layer)
-    d = torch.randint(0, 5, size=(12, 4))
+    loader, _, _, model, function = get_tied_weights_task()
+    both_layers = LayerCollection.from_model(model)
+    # 2 layers with tied weights, this should fail
+    with pytest.raises(
+        NotImplementedError,
+        match="shared parameters between modules 'embedding_layer' and 'head_layer'",
+    ):
+        Jacobian(model, loader, function, layer_collection=both_layers)
 
-    with pytest.raises(NotImplementedError):
-        Jacobian(model, (d,), lambda x: model(x))
-
+    # this is an unrelated layer
+    loader, _, _, model, function = get_tied_weights_task()
     lc = LayerCollection()
-    lc.add_layer_from_model(model, embedding_layer)
-    with pytest.raises(NotImplementedError):
-        Jacobian(model, (d,), lambda x: model(x), layer_collection=lc)
-    lc = LayerCollection()
-    lc.add_layer_from_model(model, head_layer)
-    with pytest.raises(NotImplementedError):
-        Jacobian(model, (d,), lambda x: model(x), layer_collection=lc)
-
-
-def test_tied_weights_unrelated():
-
-    embedding_layer = nn.Embedding(10, 3)
-    middle_layer = nn.Linear(3, 3)
-    head_layer = nn.Linear(3, 10, bias=False)
-    head_layer.weight = embedding_layer.weight
-    model = nn.Sequential(embedding_layer, middle_layer, head_layer)
-    d = torch.randint(0, 5, size=(12, 4))
-
-    lc = LayerCollection()
-    lc.add_layer_from_model(model, middle_layer)
+    lc.add_layer_from_model(model, model.middle_layer)
     # don't raise
-    Jacobian(model, (d,), lambda x: model(x), layer_collection=lc)
+    Jacobian(model, loader, function, layer_collection=lc)
 
 
 def test_empty_lc_or_wrong_func():

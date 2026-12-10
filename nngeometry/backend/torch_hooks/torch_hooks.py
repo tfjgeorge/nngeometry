@@ -826,37 +826,34 @@ class TorchHooksJacobianBackend(AbstractBackend):
         for l_id, mod in layerid_to_mod.items():
             handles.append(mod.register_forward_hook(partial(_hook_x, layer_id=l_id)))
 
-        # add detect shared weight hooks
-        layer_collection_parameter_ids = set(
-            id(parameter) for parameter in layer_collection.parameters(layerid_to_mod)
-        )
-        for mod in self.model.modules():
-            parameter_ids = []
-            for _, parameter in mod.named_parameters(
-                recurse=False, remove_duplicate=False
-            ):
-                parameter_id = id(parameter)
-                if parameter_id in layer_collection_parameter_ids:
-                    parameter_ids.append(parameter_id)
+        for layer_id, mod in layerid_to_mod.items():
             handles.append(
                 mod.register_forward_hook(
                     partial(
-                        self._hook_detect_shared_weights,
-                        parameter_ids=parameter_ids,
+                        self._hook_check_module_usage,
+                        layer_id=layer_id,
                     )
                 )
             )
 
         return handles
 
-    def _hook_detect_shared_weights(self, mod, *args, parameter_ids):
-        for parameter_id in parameter_ids:
-            if parameter_id in self._buffer["seen"]:
+    def _hook_check_module_usage(self, mod, *args, layer_id):
+        if layer_id in self._buffer["seen layer ids"]:
+            raise NotImplementedError(
+                "Passing through module "
+                f"{layer_id!r} more than once is not currently implemented "
+                "with TorchHooks backend"
+            )
+        self._buffer["seen layer ids"].add(layer_id)
+        for _, parameter in mod.named_parameters(recurse=False, remove_duplicate=False):
+            previous_layer = self._buffer["parameter_to_layer"].get(id(parameter))
+            if previous_layer is not None and previous_layer != layer_id:
                 raise NotImplementedError(
-                    """Passing through the same layer twice, this is not
-                    currently implemented with TorchHook backend"""
+                    "TorchHooks backend does not support shared parameters "
+                    f"between modules {previous_layer!r} and {layer_id!r}"
                 )
-            self._buffer["seen"].add(parameter_id)
+            self._buffer["parameter_to_layer"][id(parameter)] = layer_id
 
     @contextmanager
     def _unfreeze(self, parameters):
@@ -868,7 +865,8 @@ class TorchHooksJacobianBackend(AbstractBackend):
             yield
 
     def _forward(self, layerid_to_mod, *d):
-        self._buffer["seen"] = set()
+        self._buffer["seen layer ids"] = set()
+        self._buffer["parameter_to_layer"] = {}
         grad_wrt = []
 
         def _hook_get_grad_wrt(mod, i, o):
