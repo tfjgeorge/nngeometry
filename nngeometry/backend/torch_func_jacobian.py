@@ -28,8 +28,23 @@ class TorchFuncJacobianBackend(AbstractBackend):
         self.function = function
         self.verbose = verbose
 
+    def _check_shared_parameters(self, layerid_to_mod):
+        parameter_to_layer = {}
+        for layer_id, module in layerid_to_mod.items():
+            for _, parameter in module.named_parameters(
+                recurse=False, remove_duplicate=False
+            ):
+                previous_layer = parameter_to_layer.get(id(parameter))
+                if previous_layer is not None and previous_layer != layer_id:
+                    raise NotImplementedError(
+                        "TorchFunc backend does not support shared parameters "
+                        f"between modules {previous_layer!r} and {layer_id!r}"
+                    )
+                parameter_to_layer[id(parameter)] = layer_id
+
     def implicit_mv(self, v, examples, layer_collection):
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
+        self._check_shared_parameters(layerid_to_mod)
         device = self._check_same_device(layerid_to_mod.values())
 
         loader = self._get_dataloader(examples)
@@ -88,6 +103,7 @@ class TorchFuncJacobianBackend(AbstractBackend):
 
     def implicit_mmap(self, pfmap, examples, layer_collection):
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
+        self._check_shared_parameters(layerid_to_mod)
         device = self._check_same_device(layerid_to_mod.values())
 
         loader = self._get_dataloader(examples)

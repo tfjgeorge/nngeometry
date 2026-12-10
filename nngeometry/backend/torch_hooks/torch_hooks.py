@@ -1,8 +1,8 @@
+from contextlib import contextmanager
 from functools import partial
 
 import torch
 
-from nngeometry.layercollection import LayerCollection
 from nngeometry.object.vector import FVector, PVector
 
 from .._backend import AbstractBackend
@@ -48,14 +48,19 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
     """
 
-    def __init__(self, model, function=None, centering=False, verbose=False):
+    def __init__(
+        self, model, function=None, centering=False, verbose=False, scale="mean"
+    ):
+        if scale not in ("mean", "none"):
+            raise ValueError("scale must be either 'mean' or 'none'")
         self.model = model
         self.centering = centering
         self.verbose = verbose
+        self.scale = scale
 
         # this contains functions that require knowledge of number of
         # outputs, not known before first minibatch
-        self.delayed_for_n_ouput = []
+        self.delayed_for_n_output = []
 
         if function is None:
 
@@ -64,16 +69,20 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
         self.function = function
 
+    def _normalization(self, n_examples):
+        return n_examples if self.scale == "mean" else 1
+
     @instance_buffer_handles
     def get_covariance_matrix(self, examples, layer_collection):
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
-        # add hooks
+
         self._handles += self._add_hooks(
             self._hook_savex,
             self._hook_compute_flat_grad,
             layerid_to_mod,
             layer_collection,
         )
+        forward = partial(self._forward, layerid_to_mod.values())
 
         device = self._check_same_device(layerid_to_mod.values())
         dtype = self._check_same_dtype(layerid_to_mod.values())
@@ -87,55 +96,53 @@ class TorchHooksJacobianBackend(AbstractBackend):
         )
         if self.centering:
 
-            def f(n_output):
+            def _f(n_output):
                 self._buffer["grad_mean"] = torch.zeros(
                     (n_output, n_parameters), device=device, dtype=dtype
                 )
 
-            self.delayed_for_n_ouput.append(f)
+            self.delayed_for_n_output.append(_f)
 
         self._buffer["start"] = 0
         self._buffer["i_output"] = 0
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            inputs = d[0]
-            grad_wrt = self._infer_differentiable_leafs(inputs, layerid_to_mod.values())
-            bs = inputs.size(0)
-            output = self.function(*d).view(bs, -1).sum(dim=0)
+            output, backward = forward(*d)
+            output = output.sum(dim=0)
             n_output = output.size(-1)
             self._exec_delayed_n_output(n_output)
             for i in range(n_output):
                 self._buffer["grads"].zero_()
-                torch.autograd.grad(
+                backward(
                     output[i],
-                    grad_wrt,
                     retain_graph=i < n_output - 1,
-                    only_inputs=True,
                 )
                 G += torch.mm(self._buffer["grads"][0].t(), self._buffer["grads"][0])
                 if self.centering:
                     self._buffer["grad_mean"][i].add_(
                         self._buffer["grads"][0].sum(dim=0)
                     )
-        G /= n_examples
         if self.centering:
-            self._buffer["grad_mean"] /= n_examples
-            G -= torch.mm(self._buffer["grad_mean"].t(), self._buffer["grad_mean"])
+            G -= (
+                torch.mm(self._buffer["grad_mean"].t(), self._buffer["grad_mean"])
+                / n_examples
+            )
 
-        return G
+        return G / self._normalization(n_examples)
 
     @instance_buffer_handles
     def get_covariance_diag(self, examples, layer_collection):
         if self.centering:
             raise NotImplementedError
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
-        # add hooks
+
         self._handles += self._add_hooks(
             self._hook_savex,
             self._hook_compute_diag,
             layerid_to_mod,
             layer_collection,
         )
+        forward = partial(self._forward, layerid_to_mod.values())
 
         device = self._check_same_device(layerid_to_mod.values())
         dtype = self._check_same_dtype(layerid_to_mod.values())
@@ -148,21 +155,16 @@ class TorchHooksJacobianBackend(AbstractBackend):
         self._buffer["start"] = 0
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            inputs = d[0]
-            grad_wrt = self._infer_differentiable_leafs(inputs, layerid_to_mod.values())
-
-            bs = inputs.size(0)
-            output = self.function(*d).view(bs, -1).sum(dim=0)
+            output, backward = forward(*d)
+            output = output.sum(dim=0)
             n_output = output.size(-1)
 
             for i in range(n_output):
-                torch.autograd.grad(
+                backward(
                     output[i],
-                    grad_wrt,
                     retain_graph=i < n_output - 1,
-                    only_inputs=True,
                 )
-        diag_m = self._buffer["diag_m"] / n_examples
+        diag_m = self._buffer["diag_m"] / self._normalization(n_examples)
 
         return diag_m
 
@@ -172,13 +174,15 @@ class TorchHooksJacobianBackend(AbstractBackend):
             raise NotImplementedError
 
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
-        # add hooks
+
         self._handles += self._add_hooks(
             self._hook_savex,
             self._hook_compute_quasidiag,
             layerid_to_mod,
             layer_collection,
         )
+        forward = partial(self._forward, layerid_to_mod.values())
+
         device = self._check_same_device(layerid_to_mod.values())
         dtype = self._check_same_dtype(layerid_to_mod.values())
 
@@ -201,22 +205,18 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            inputs = d[0]
-            grad_wrt = self._infer_differentiable_leafs(inputs, layerid_to_mod.values())
-            bs = inputs.size(0)
-            output = self.function(*d).view(bs, -1).sum(dim=0)
+            output, backward = forward(*d)
+            output = output.sum(dim=0)
             n_output = output.size(-1)
             for i in range(n_output):
-                torch.autograd.grad(
+                backward(
                     output[i],
-                    grad_wrt,
                     retain_graph=i < n_output - 1,
-                    only_inputs=True,
                 )
         for d, c in self._buffer["blocks"].values():
-            d.div_(n_examples)
+            d.div_(self._normalization(n_examples))
             if c is not None:
-                c.div_(n_examples)
+                c.div_(self._normalization(n_examples))
 
         return self._buffer["blocks"]
 
@@ -225,13 +225,14 @@ class TorchHooksJacobianBackend(AbstractBackend):
         if self.centering:
             raise NotImplementedError
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
-        # add hooks
+
         self._handles += self._add_hooks(
             self._hook_savex,
             self._hook_compute_layer_blocks,
             layerid_to_mod,
             layer_collection,
         )
+        forward = partial(self._forward, layerid_to_mod.values())
 
         device = self._check_same_device(layerid_to_mod.values())
         dtype = self._check_same_dtype(layerid_to_mod.values())
@@ -247,21 +248,16 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            inputs = d[0]
-            grad_wrt = self._infer_differentiable_leafs(inputs, layerid_to_mod.values())
-
-            bs = inputs.size(0)
-            output = self.function(*d).view(bs, -1).sum(dim=0)
+            output, backward = forward(*d)
+            output = output.sum(dim=0)
             n_output = output.size(-1)
             for i in range(n_output):
-                torch.autograd.grad(
+                backward(
                     output[i],
-                    grad_wrt,
                     retain_graph=i < n_output - 1,
-                    only_inputs=True,
                 )
         blocks = {
-            m: self._buffer["blocks"][m] / n_examples
+            m: self._buffer["blocks"][m] / self._normalization(n_examples)
             for m in self._buffer["blocks"].keys()
         }
         return blocks
@@ -272,14 +268,17 @@ class TorchHooksJacobianBackend(AbstractBackend):
         if strategy == "kfac":
             hook_gy = self._hook_compute_kfac_blocks
         elif strategy == "one_iter_kpsvd":
-            hook_gy = self._hook_compute_one_iter_kpsvd_blocks
+            hook_gy = self._hook_init_kpsvd_blocks
         else:
             raise NotImplementedError()
 
-        # add hooks
         self._handles += self._add_hooks(
-            self._hook_savex, hook_gy, layerid_to_mod, layer_collection
+            self._hook_savex,
+            hook_gy,
+            layerid_to_mod,
+            layer_collection,
         )
+        forward = partial(self._forward, layerid_to_mod.values())
 
         device = self._check_same_device(layerid_to_mod.values())
         dtype = self._check_same_dtype(layerid_to_mod.values())
@@ -310,19 +309,13 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            inputs = d[0]
-            grad_wrt = self._infer_differentiable_leafs(inputs, layerid_to_mod.values())
-
-            bs = inputs.size(0)
-            output = self.function(*d).view(bs, -1).sum(dim=0)
+            output, backward = forward(*d)
+            output = output.sum(dim=0)
             n_output = output.size(-1)
             for self._buffer["i_output"] in range(n_output):
-                retain_graph = self._buffer["i_output"] < n_output - 1
-                torch.autograd.grad(
+                backward(
                     output[self._buffer["i_output"]],
-                    grad_wrt,
-                    retain_graph=retain_graph,
-                    only_inputs=True,
+                    retain_graph=self._buffer["i_output"] < n_output - 1,
                 )
         for layer_id in layer_collection.layers.keys():
             self._buffer["blocks"][layer_id][0].div_(n_examples)
@@ -338,18 +331,97 @@ class TorchHooksJacobianBackend(AbstractBackend):
                 self._buffer["blocks"][layer_id][0].div_(tr**0.5)
                 self._buffer["blocks"][layer_id][1].div_(tr**0.5)
 
+            if self.scale == "none":
+                self._buffer["blocks"][layer_id][0].mul_(n_examples**0.5)
+                self._buffer["blocks"][layer_id][1].mul_(n_examples**0.5)
+
+        return self._buffer["blocks"]
+
+    @instance_buffer_handles
+    def get_one_iter_kpsvd(self, blocks, examples, layer_collection):
+        layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
+        self._handles += self._add_hooks(
+            self._hook_savex,
+            self._hook_update_kpsvd_blocks,
+            layerid_to_mod,
+            layer_collection,
+        )
+        forward = partial(self._forward, layerid_to_mod.values())
+
+        loader = self._get_dataloader(examples)
+        n_examples = len(loader.sampler)
+
+        self._buffer["prev_blocks"] = dict()
+        self._buffer["blocks"] = dict()
+        for layer_id, _ in layer_collection.layers.items():
+            self._buffer["prev_blocks"][layer_id] = (
+                None,
+                blocks[layer_id][1] / torch.linalg.matrix_norm(blocks[layer_id][1]),
+            )
+            self._buffer["blocks"][layer_id] = (
+                torch.zeros_like(blocks[layer_id][0]),
+                None,
+            )
+
+        self._buffer["kpsvd_update"] = "xx"
+        for d in self._get_iter_loader(loader):
+            self._buffer["xs"] = dict()
+            output, backward = forward(*d)
+            output = output.sum(dim=0)
+            n_output = output.size(-1)
+            for self._buffer["i_output"] in range(n_output):
+                backward(
+                    output[self._buffer["i_output"]],
+                    retain_graph=self._buffer["i_output"] < n_output - 1,
+                )
+
+        for layer_id, _ in layer_collection.layers.items():
+            self._buffer["blocks"][layer_id][0].div_(n_examples)
+            self._buffer["prev_blocks"][layer_id] = (
+                self._buffer["blocks"][layer_id][0]
+                / torch.linalg.matrix_norm(self._buffer["blocks"][layer_id][0]),
+                None,
+            )
+            self._buffer["blocks"][layer_id] = (
+                None,
+                torch.zeros_like(blocks[layer_id][1]),
+            )
+
+        self._buffer["kpsvd_update"] = "gg"
+        for d in self._get_iter_loader(loader):
+            self._buffer["xs"] = dict()
+            output, backward = forward(*d)
+            output = output.sum(dim=0)
+            n_output = output.size(-1)
+            for self._buffer["i_output"] in range(n_output):
+                backward(
+                    output[self._buffer["i_output"]],
+                    retain_graph=self._buffer["i_output"] < n_output - 1,
+                )
+        for layer_id in layer_collection.layers.keys():
+            self._buffer["blocks"][layer_id][1].div_(n_examples)
+            self._buffer["blocks"][layer_id] = (
+                self._buffer["prev_blocks"][layer_id][0],
+                self._buffer["blocks"][layer_id][1],
+            )
+
+            norm = torch.linalg.matrix_norm(self._buffer["blocks"][layer_id][1])
+            self._buffer["blocks"][layer_id][0].mul_(norm**0.5)
+            self._buffer["blocks"][layer_id][1].div_(norm**0.5)
+
         return self._buffer["blocks"]
 
     @instance_buffer_handles
     def get_jacobian(self, examples, layer_collection):
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
-        # add hooks
+
         self._handles += self._add_hooks(
             self._hook_savex,
             self._hook_compute_flat_grad,
             layerid_to_mod,
             layer_collection,
         )
+        forward = partial(self._forward, layerid_to_mod.values())
 
         device = self._check_same_device(layerid_to_mod.values())
         dtype = self._check_same_dtype(layerid_to_mod.values())
@@ -362,26 +434,21 @@ class TorchHooksJacobianBackend(AbstractBackend):
                 (n_output, n_examples, n_parameters), device=device, dtype=dtype
             )
 
-        self.delayed_for_n_ouput.append(_f)
+        self.delayed_for_n_output.append(_f)
 
         self._buffer["start"] = 0
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            inputs = d[0]
-            grad_wrt = self._infer_differentiable_leafs(inputs, layerid_to_mod.values())
-            bs = inputs.size(0)
-            output = self.function(*d).view(bs, -1).sum(dim=0)
+            output, backward = forward(*d)
+            output = output.sum(dim=0)
             n_output = output.size(-1)
             self._exec_delayed_n_output(n_output)
             for self._buffer["i_output"] in range(n_output):
-                retain_graph = self._buffer["i_output"] < n_output - 1
-                torch.autograd.grad(
+                backward(
                     output[self._buffer["i_output"]],
-                    grad_wrt,
-                    retain_graph=retain_graph,
-                    only_inputs=True,
+                    retain_graph=self._buffer["i_output"] < n_output - 1,
                 )
-            self._buffer["start"] += inputs.size(0)
+            self._buffer["start"] += d[0].size(0)
         grads = self._buffer["grads"]
         if self.centering:
             grads -= grads.mean(dim=1, keepdim=True)
@@ -429,13 +496,14 @@ class TorchHooksJacobianBackend(AbstractBackend):
     @instance_buffer_handles
     def get_gram_matrix(self, examples, layer_collection):
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
-        # add hooks
+
         self._handles += self._add_hooks(
             self._hook_savex_io,
             self._hook_kxy,
             layerid_to_mod,
             layer_collection,
         )
+        forward = partial(self._forward, layerid_to_mod.values())
 
         device = self._check_same_device(layerid_to_mod.values())
         dtype = self._check_same_dtype(layerid_to_mod.values())
@@ -449,30 +517,25 @@ class TorchHooksJacobianBackend(AbstractBackend):
                 dtype=dtype,
             )
 
-        self.delayed_for_n_ouput.append(_f)
+        self.delayed_for_n_output.append(_f)
 
         self._buffer["gy_outer"] = dict()
         self._buffer["e_outer"] = 0
         for i_outer, d in enumerate(self._get_iter_loader(loader)):
             self._buffer["x_outer"] = dict()
             # used in hooks to switch between store/compute
-            inputs_outer = d[0]
-            grad_wrt_outer = self._infer_differentiable_leafs(
-                inputs_outer, layerid_to_mod.values()
-            )
-            bs_outer = inputs_outer.size(0)
             self.outerloop_switch = True
-            output_outer = self.function(*d).view(bs_outer, -1).sum(dim=0)
+            bs_outer = d[0].size(0)
+            output_outer, backward_outer = forward(*d)
+            output_outer = output_outer.sum(dim=0)
             n_output = output_outer.size(-1)
             self._exec_delayed_n_output(n_output)
 
             for self._buffer["i_output_outer"] in range(n_output):
                 self.outerloop_switch = True
-                torch.autograd.grad(
+                backward_outer(
                     output_outer[self._buffer["i_output_outer"]],
-                    grad_wrt_outer,
-                    retain_graph=True,
-                    only_inputs=True,
+                    retain_graph=self._buffer["i_output_outer"] < n_output - 1,
                 )
                 self.outerloop_switch = False
 
@@ -481,18 +544,13 @@ class TorchHooksJacobianBackend(AbstractBackend):
                     self._buffer["x_inner"] = dict()
                     if i_inner > i_outer:
                         break
-                    inputs_inner = d[0]
-                    grad_wrt_inner = self._infer_differentiable_leafs(
-                        inputs_inner, layerid_to_mod.values()
-                    )
-                    bs_inner = inputs_inner.size(0)
-                    output_inner = self.function(*d).view(bs_inner, n_output).sum(dim=0)
+                    bs_inner = d[0].size(0)
+                    output_inner, backward_inner = forward(*d)
+                    output_inner = output_inner.sum(dim=0)
                     for self._buffer["i_output_inner"] in range(n_output):
-                        torch.autograd.grad(
+                        backward_inner(
                             output_inner[self._buffer["i_output_inner"]],
-                            grad_wrt_inner,
-                            retain_graph=True,
-                            only_inputs=True,
+                            retain_graph=self._buffer["i_output_inner"] < n_output - 1,
                         )
 
                     # since self._buffer['G'] is a symmetric matrix we only need to
@@ -516,10 +574,12 @@ class TorchHooksJacobianBackend(AbstractBackend):
                             :,
                             self._buffer["e_outer"] : self._buffer["e_outer"]
                             + bs_outer,
-                        ].permute(2, 3, 0, 1)
-                    self._buffer["e_inner"] += inputs_inner.size(0)
+                        ].permute(
+                            2, 3, 0, 1
+                        )
+                    self._buffer["e_inner"] += bs_inner
 
-            self._buffer["e_outer"] += inputs_outer.size(0)
+            self._buffer["e_outer"] += bs_outer
         G = self._buffer["G"]
         if self.centering:
             C = (
@@ -547,13 +607,14 @@ class TorchHooksJacobianBackend(AbstractBackend):
     @instance_buffer_handles
     def get_kfe_diag(self, kfe, examples, layer_collection):
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
-        # add hooks
+
         self._handles += self._add_hooks(
             self._hook_savex,
             self._hook_compute_kfe_diag,
             layerid_to_mod,
             layer_collection,
         )
+        forward = partial(self._forward, layerid_to_mod.values())
 
         device = self._check_same_device(layerid_to_mod.values())
         dtype = self._check_same_dtype(layerid_to_mod.values())
@@ -584,21 +645,16 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            inputs = d[0]
-            grad_wrt = self._infer_differentiable_leafs(inputs, layerid_to_mod.values())
-            bs = inputs.size(0)
-            output = self.function(*d).view(bs, -1).sum(dim=0)
+            output, backward = forward(*d)
+            output = output.sum(dim=0)
             n_output = output.size(-1)
             for self._buffer["i_output"] in range(n_output):
-                retain_graph = self._buffer["i_output"] < n_output - 1
-                torch.autograd.grad(
+                backward(
                     output[self._buffer["i_output"]],
-                    grad_wrt,
-                    retain_graph=retain_graph,
-                    only_inputs=True,
+                    retain_graph=self._buffer["i_output"] < n_output - 1,
                 )
         diags = {
-            l_id: self._buffer["diags"][l_id] / n_examples
+            l_id: self._buffer["diags"][l_id] / self._normalization(n_examples)
             for l_id in layer_collection.layers.keys()
         }
 
@@ -607,27 +663,28 @@ class TorchHooksJacobianBackend(AbstractBackend):
     @instance_buffer_handles
     def implicit_mv(self, v, examples, layer_collection):
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
-        # add hooks
+
         self._handles += self._add_hooks(
             self._hook_savex,
             self._hook_compute_Jv,
             layerid_to_mod,
             layer_collection,
         )
+        forward = partial(self._forward, layerid_to_mod.values())
 
         self._buffer["v"] = v.to_dict()
         parameters = []
-        output = dict()
+        mv = dict()
         for layer_id, layer in layer_collection.layers.items():
             mod = layer_collection.get_layerid_module_map(self.model)[layer_id]
             mod_class = mod.__class__.__name__
             if mod_class in ["BatchNorm1d", "BatchNorm2d"]:
                 raise NotImplementedError
             parameters.append(mod.weight)
-            output[mod.weight] = torch.zeros_like(mod.weight)
+            mv[mod.weight] = torch.zeros_like(mod.weight)
             if layer.has_bias():
                 parameters.append(mod.bias)
-                output[mod.bias] = torch.zeros_like(mod.bias)
+                mv[mod.bias] = torch.zeros_like(mod.bias)
 
         device = self._check_same_device(layerid_to_mod.values())
         dtype = self._check_same_dtype(layerid_to_mod.values())
@@ -638,59 +695,50 @@ class TorchHooksJacobianBackend(AbstractBackend):
         self._buffer["start"] = 0
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            inputs = d[0]
-            grad_wrt = self._infer_differentiable_leafs(inputs, layerid_to_mod.values())
-            bs = inputs.size(0)
-
-            f_output = self.function(*d).view(bs, -1)
-            n_output = f_output.size(-1)
+            output, backward = forward(*d)
+            n_output = output.size(-1)
             pseudo_loss = 0
             for i in range(n_output):
                 # TODO reuse instead of reallocating memory
-                self._buffer["Jv"] = torch.zeros((1, bs), device=device, dtype=dtype)
-
-                self._buffer["compute_switch"] = True
-                torch.autograd.grad(
-                    f_output[:, i].sum(dim=0),
-                    grad_wrt,
-                    retain_graph=True,
-                    only_inputs=True,
+                self._buffer["Jv"] = torch.zeros(
+                    (1, d[0].size(0)), device=device, dtype=dtype
                 )
-                pseudo_loss += torch.dot(self._buffer["Jv"][0, :], f_output[:, i])
+                self._buffer["compute_switch"] = True
+                backward(output[:, i].sum(dim=0), retain_graph=True)
+                pseudo_loss += torch.dot(self._buffer["Jv"][0, :], output[:, i])
 
             self._buffer["compute_switch"] = False
-            grads = torch.autograd.grad(
-                pseudo_loss,
-                parameters,
-                retain_graph=False,
-                only_inputs=True,
-            )
-            for i_p, p in enumerate(parameters):
-                output[p].add_(grads[i_p])
+            with self._unfreeze(parameters):
+                grads = torch.autograd.grad(pseudo_loss, parameters, only_inputs=True)
+                for i_p, p in enumerate(parameters):
+                    mv[p].add_(grads[i_p])
 
         output_dict = dict()
         for layer_id, layer in layer_collection.layers.items():
             mod = layer_collection.get_layerid_module_map(self.model)[layer_id]
             if layer.has_bias():
                 output_dict[layer_id] = (
-                    output[mod.weight] / n_examples,
-                    output[mod.bias] / n_examples,
+                    mv[mod.weight] / self._normalization(n_examples),
+                    mv[mod.bias] / self._normalization(n_examples),
                 )
             else:
-                output_dict[layer_id] = (output[mod.weight] / n_examples,)
+                output_dict[layer_id] = (
+                    mv[mod.weight] / self._normalization(n_examples),
+                )
 
         return PVector(layer_collection=layer_collection, dict_repr=output_dict)
 
     @instance_buffer_handles
     def implicit_vTMv(self, v, examples, layer_collection):
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
-        # add hooks
+
         self._handles += self._add_hooks(
             self._hook_savex,
             self._hook_compute_Jv,
             layerid_to_mod,
             layer_collection,
         )
+        forward = partial(self._forward, layerid_to_mod.values())
 
         self._buffer["v"] = v.to_dict()
 
@@ -711,37 +759,34 @@ class TorchHooksJacobianBackend(AbstractBackend):
         self._buffer["compute_switch"] = True
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            inputs = d[0]
-            grad_wrt = self._infer_differentiable_leafs(inputs, layerid_to_mod.values())
-            bs = inputs.size(0)
-
-            f_output = self.function(*d).view(bs, -1).sum(dim=0)
-            n_output = f_output.size(-1)
+            output, backward = forward(*d)
+            output = output.sum(dim=0)
+            n_output = output.size(-1)
             for i in range(n_output):
                 # TODO reuse instead of reallocating memory
-                self._buffer["Jv"] = torch.zeros((1, bs), device=device, dtype=dtype)
-
-                torch.autograd.grad(
-                    f_output[i],
-                    grad_wrt,
+                self._buffer["Jv"] = torch.zeros(
+                    (1, d[0].size(0)), device=device, dtype=dtype
+                )
+                backward(
+                    output[i],
                     retain_graph=i < n_output - 1,
-                    only_inputs=True,
                 )
                 norm2 += (self._buffer["Jv"] ** 2).sum()
-        norm = norm2 / n_examples
+        norm = norm2 / self._normalization(n_examples)
 
         return norm
 
     @instance_buffer_handles
     def implicit_trace(self, examples, layer_collection):
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
-        # add hooks
+
         self._handles += self._add_hooks(
             self._hook_savex,
             self._hook_compute_trace,
             layerid_to_mod,
             layer_collection,
         )
+        forward = partial(self._forward, layerid_to_mod.values())
 
         device = next(self.model.parameters()).device
         loader = self._get_dataloader(examples)
@@ -750,32 +795,29 @@ class TorchHooksJacobianBackend(AbstractBackend):
         self._buffer["trace"] = torch.tensor(0.0, device=device)
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            inputs = d[0]
-            grad_wrt = self._infer_differentiable_leafs(inputs, layerid_to_mod.values())
-            bs = inputs.size(0)
-            output = self.function(*d).view(bs, -1).sum(dim=0)
+            output, backward = forward(*d)
+            output = output.sum(dim=0)
             n_output = output.size(-1)
             for i in range(n_output):
-                torch.autograd.grad(
+                backward(
                     output[i],
-                    grad_wrt,
                     retain_graph=i < n_output - 1,
-                    only_inputs=True,
                 )
-        trace = self._buffer["trace"] / n_examples
+        trace = self._buffer["trace"] / self._normalization(n_examples)
 
         return trace
 
     @instance_buffer_handles
     def implicit_Jv(self, v, examples, layer_collection):
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
-        # add hooks
+
         self._handles += self._add_hooks(
             self._hook_savex,
             self._hook_compute_Jv,
             layerid_to_mod,
             layer_collection,
         )
+        forward = partial(self._forward, layerid_to_mod.values())
 
         self._buffer["v"] = v.to_dict()
 
@@ -789,27 +831,22 @@ class TorchHooksJacobianBackend(AbstractBackend):
                 (n_output, n_examples), device=device, dtype=dtype
             )
 
-        self.delayed_for_n_ouput.append(_f)
+        self.delayed_for_n_output.append(_f)
 
         self._buffer["start"] = 0
         self._buffer["compute_switch"] = True
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            inputs = d[0]
-            grad_wrt = self._infer_differentiable_leafs(inputs, layerid_to_mod.values())
-            bs = inputs.size(0)
-            output = self.function(*d).view(bs, -1).sum(dim=0)
+            output, backward = forward(*d)
+            output = output.sum(dim=0)
             n_output = output.size(-1)
             self._exec_delayed_n_output(n_output)
             for self._buffer["i_output"] in range(n_output):
-                retain_graph = self._buffer["i_output"] < n_output - 1
-                torch.autograd.grad(
+                backward(
                     output[self._buffer["i_output"]],
-                    grad_wrt,
-                    retain_graph=retain_graph,
-                    only_inputs=True,
+                    retain_graph=self._buffer["i_output"] < n_output - 1,
                 )
-            self._buffer["start"] += inputs.size(0)
+            self._buffer["start"] += d[0].size(0)
 
         return FVector(vector_repr=self._buffer["Jv"])
 
@@ -826,14 +863,84 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
         for l_id, mod in layerid_to_mod.items():
             handles.append(mod.register_forward_hook(partial(_hook_x, layer_id=l_id)))
+            handles.append(
+                mod.register_forward_hook(
+                    partial(self._hook_check_module_usage, layer_id=l_id)
+                )
+            )
+
         return handles
 
-    def _hook_savex(self, mod, i):
-        if mod in self._buffer["xs"]:
+    def _hook_check_module_usage(self, mod, *args, layer_id):
+        if layer_id in self._buffer["seen_layer_ids"]:
             raise NotImplementedError(
-                """Passing through the same layer twice, this is not
-                currently implemented with TorchHook backend"""
+                "Passing through module "
+                f"{layer_id!r} more than once is not currently implemented "
+                "with TorchHooks backend"
             )
+        self._buffer["seen_layer_ids"].add(layer_id)
+        for _, parameter in mod.named_parameters(recurse=False, remove_duplicate=False):
+            previous_layer = self._buffer["parameter_to_layer"].get(id(parameter))
+            if previous_layer is not None and previous_layer != layer_id:
+                raise NotImplementedError(
+                    "TorchHooks backend does not support shared parameters "
+                    f"between modules {previous_layer!r} and {layer_id!r}"
+                )
+            self._buffer["parameter_to_layer"][id(parameter)] = layer_id
+
+    @staticmethod
+    @contextmanager
+    def _unfreeze(parameters):
+        frozen_parameters = []
+        try:
+            for p in parameters:
+                if not p.requires_grad:
+                    p.requires_grad_(True)
+                    frozen_parameters.append(p)
+            yield
+        finally:
+            for p in frozen_parameters:
+                p.requires_grad_(False)
+
+    @staticmethod
+    @contextmanager
+    def _collect_grad_wrt(modules):
+        grad_wrt = []
+        handles = []
+
+        def _hook_collect_grad_wrt(mod, i, o):
+            grad_wrt.append(torch.autograd.graph.get_gradient_edge(o))
+
+        try:
+            for mod in modules:
+                handles.append(mod.register_forward_hook(_hook_collect_grad_wrt))
+            yield grad_wrt
+        finally:
+            for handle in handles:
+                handle.remove()
+
+    def _forward(self, modules, *d):
+        self._buffer["seen_layer_ids"] = set()
+        self._buffer["parameter_to_layer"] = {}
+        parameters = (p for mod in modules for p in mod.parameters())
+
+        with (
+            self._unfreeze(parameters),
+            self._collect_grad_wrt(modules) as grad_wrt,
+        ):
+            output = self.function(*d).view(d[0].size(0), -1)
+
+        if not grad_wrt:
+            raise RuntimeError(
+                "None of the layers in layer_collection were passed through during "
+                "the forward pass."
+            )
+
+        backward = partial(torch.autograd.backward, inputs=grad_wrt)
+
+        return output, backward
+
+    def _hook_savex(self, mod, i):
         self._buffer["xs"][mod] = i[0]
 
     def _hook_savex_io(self, mod, i):
@@ -917,17 +1024,34 @@ class TorchHooksJacobianBackend(AbstractBackend):
         block = self._buffer["blocks"][layer_id]
         FactoryMap[layer.__class__].layer_block(block, mod, layer, x, gy)
 
-    def _hook_compute_one_iter_kpsvd_blocks(self, mod, gy, layer_id, layer_collection):
+    def _hook_init_kpsvd_blocks(self, mod, gy, layer_id, layer_collection):
         mod_class = mod.__class__.__name__
         x = self._buffer["xs"][mod]
         layer = layer_collection[layer_id]
         block = self._buffer["blocks"][layer_id]
         if mod_class in ["Linear", "Conv2d", "Conv1d", "Embedding"]:
-            FactoryMap[layer.__class__].one_iter_kpsvd_blocks(
+            FactoryMap[layer.__class__].init_kpsvd(
                 block[0], block[1], mod, layer, x, gy
             )
         else:
             raise NotImplementedError
+
+    def _hook_update_kpsvd_blocks(self, mod, gy, layer_id, layer_collection):
+        mod_class = mod.__class__.__name__
+        x = self._buffer["xs"][mod]
+        layer = layer_collection[layer_id]
+        if mod_class not in ["Linear", "Conv2d", "Conv1d", "Embedding"]:
+            raise NotImplementedError
+
+        factory = FactoryMap[layer.__class__]
+        if self._buffer["kpsvd_update"] == "gg":
+            block_a = self._buffer["prev_blocks"][layer_id][0]
+            buffer_g = self._buffer["blocks"][layer_id][1]
+            factory.kpsvd_update_gg(buffer_g, mod, layer, x, gy, block_a)
+        else:
+            block_g = self._buffer["prev_blocks"][layer_id][1]
+            buffer_a = self._buffer["blocks"][layer_id][0]
+            factory.kpsvd_update_xx(buffer_a, mod, layer, x, gy, block_g)
 
     def _hook_compute_kfac_blocks(self, mod, gy, layer_id, layer_collection):
         mod_class = mod.__class__.__name__
@@ -1008,5 +1132,5 @@ class TorchHooksJacobianBackend(AbstractBackend):
         FactoryMap[layer.__class__].trace(self._buffer["trace"], mod, layer, x, gy)
 
     def _exec_delayed_n_output(self, n_output):
-        while len(self.delayed_for_n_ouput) > 0:
-            self.delayed_for_n_ouput.pop()(n_output)
+        while len(self.delayed_for_n_output) > 0:
+            self.delayed_for_n_output.pop()(n_output)

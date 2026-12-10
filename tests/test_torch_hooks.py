@@ -26,6 +26,7 @@ from tasks import (
     get_linear_fc_task,
     get_small_conv_transpose_task,
     get_small_conv_wn_task,
+    get_tied_weights_task,
     get_vit_task,
 )
 from torch import nn
@@ -50,6 +51,7 @@ linear_tasks = [
     get_layernorm_3d_task,
     partial(get_layernorm_3d_task, rms_norm=True, bias=False),
     get_embedding_task,
+    partial(get_embedding_task, freeze=True),
     get_linear_fc_task,
     get_linear_conv_task,
     get_batchnorm_fc_linear_task,
@@ -71,6 +73,7 @@ nonlinear_tasks = [
     get_conv_task,
     get_fullyconnect_affine_task,
     get_fullyconnect_cosine_task,
+    partial(get_fullyconnect_task, freeze=True),
     get_conv_skip_task,
     get_fullyconnect_wn_task,
     get_small_conv_wn_task,
@@ -135,8 +138,51 @@ def test_jacobian_pushforward_dense_nonlinear():
         )
 
 
-def test_jacobian_pushforward_dense_lazy():
+@pytest.mark.parametrize("single_layer", ["head_layer", "embedding_layer"])
+def test_jacobian_pushforward_dense_tied_weights_single(single_layer):
+    loader, _, _, model, function = get_tied_weights_task()
+    lc = LayerCollection()
+    layer_module = getattr(model, single_layer)
+    lc.add_layer_from_model(model, layer_module)
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    push_forward = PFMapDense(generator=generator, examples=loader, layer_collection=lc)
+    dw = random_pvector(layer_collection=lc, device=device)
+    dw = 1e-5 / dw.norm() * dw
 
+    doutput_lin = push_forward.jvp(dw)
+
+    output_before = get_output_vector(loader, function)
+    layer_module.weight = nn.Parameter(layer_module.weight.detach().clone())
+    with torch.no_grad():
+        layer_module.weight.add_(dw.to_dict()[single_layer][0])
+    output_after = get_output_vector(loader, function)
+
+    torch.testing.assert_close(
+        output_after - output_before,
+        doutput_lin.to_torch().t(),
+    )
+
+
+@pytest.mark.parametrize("single_layer", ["head_layer", "embedding_layer"])
+def test_jacobian_pullback_dense_tied_weights_single(single_layer):
+    loader, _, _, model, function = get_tied_weights_task()
+    lc = LayerCollection()
+    layer_module = getattr(model, single_layer)
+    lc.add_layer_from_model(model, layer_module)
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    pull_back = PFMapDense(generator=generator, examples=loader, layer_collection=lc)
+    dw = random_pvector(layer_collection=lc, device=device)
+    dw = 1e-5 / dw.norm() * dw
+
+    doutput_lin = pull_back.jvp(dw)
+    dinput_lin = pull_back.vjp(doutput_lin)
+    torch.testing.assert_close(
+        torch.dot(dw.to_torch(), dinput_lin.to_torch()),
+        torch.norm(doutput_lin.to_torch()) ** 2,
+    )
+
+
+def test_jacobian_pushforward_dense_lazy():
     loader, _, parameters, model, function = get_lazy_fullyconnect_task()
 
     with pytest.raises(Exception, match="do with layer LazyLinear"):
@@ -785,9 +831,24 @@ def test_jacobian_pimplicit_vs_pdense():
             generator=generator, examples=loader, layer_collection=lc
         )
         dw = random_pvector(layer_collection=lc, device=device)
+        n_examples = len(loader.dataset)
+        generator_sum = TorchHooksJacobianBackend(
+            model=model,
+            function=function,
+            scale="none",
+        )
+        PMat_implicit_sum = PMatImplicit(
+            generator=generator_sum, examples=loader, layer_collection=lc
+        )
+        PMat_dense_sum = PMatDense(
+            generator=generator_sum, examples=loader, layer_collection=lc
+        )
 
         # Test trace
         torch.testing.assert_close(PMat_dense.trace(), PMat_implicit.trace())
+        torch.testing.assert_close(
+            PMat_dense.trace() * n_examples, PMat_implicit_sum.trace()
+        )
 
         # Test mv
         if "BatchNorm1dLayer" in [
@@ -800,6 +861,10 @@ def test_jacobian_pimplicit_vs_pdense():
                 PMat_dense.mv(dw).to_torch(),
                 PMat_implicit.mv(dw).to_torch(),
             )
+            torch.testing.assert_close(
+                PMat_dense_sum.mv(dw).to_torch(),
+                PMat_implicit_sum.mv(dw).to_torch(),
+            )
 
         # Test vTMv
         if "BatchNorm1dLayer" in [
@@ -809,6 +874,10 @@ def test_jacobian_pimplicit_vs_pdense():
                 PMat_implicit.vTMv(dw)
         else:
             torch.testing.assert_close(PMat_dense.vTMv(dw), PMat_implicit.vTMv(dw))
+            torch.testing.assert_close(
+                PMat_dense.vTMv(dw) * n_examples,
+                PMat_implicit_sum.vTMv(dw),
+            )
 
         # Test solvePVec
         regul = 1e-3
@@ -842,6 +911,14 @@ def test_jacobian_pimplicit_vs_pdense():
                 atol=1e-3,
                 rtol=1e-3,
             )  # worse preconditioner
+            torch.testing.assert_close(
+                PMat_dense_sum.solve(dw, regul=regul).to_torch(),
+                PMat_implicit_sum.solve(
+                    dw, regul=regul, M=PMat_dense_sum, max_iter=1
+                ).to_torch(),
+                atol=1e-3,
+                rtol=1e-3,
+            )
             solve_tested = True
 
         x = random_pfmap(lc, (10, 3))
@@ -855,6 +932,8 @@ def test_jacobian_pimplicit_vs_pdense():
         else:
             dense_mmap = PMat_dense.mmap(x)
             imp_mmap = PMat_implicit.mmap(x)
+            dense_mmap_sum = PMat_dense_sum.mmap(x)
+            imp_mmap_sum = PMat_implicit_sum.mmap(x)
             for layer_id, layer in lc.layers.items():
                 torch.testing.assert_close(
                     dense_mmap.to_torch_layer(layer_id)[0],
@@ -864,6 +943,15 @@ def test_jacobian_pimplicit_vs_pdense():
                     torch.testing.assert_close(
                         dense_mmap.to_torch_layer(layer_id)[1],
                         imp_mmap.to_torch_layer(layer_id)[1],
+                    )
+                torch.testing.assert_close(
+                    dense_mmap_sum.to_torch_layer(layer_id)[0],
+                    imp_mmap_sum.to_torch_layer(layer_id)[0],
+                )
+                if layer.has_bias():
+                    torch.testing.assert_close(
+                        dense_mmap_sum.to_torch_layer(layer_id)[1],
+                        imp_mmap_sum.to_torch_layer(layer_id)[1],
                     )
 
         # Test mapTMmap
@@ -875,6 +963,9 @@ def test_jacobian_pimplicit_vs_pdense():
         else:
             torch.testing.assert_close(
                 PMat_dense.mapTMmap(x), PMat_implicit.mapTMmap(x)
+            )
+            torch.testing.assert_close(
+                PMat_dense_sum.mapTMmap(x), PMat_implicit_sum.mapTMmap(x)
             )
 
     assert solve_tested
@@ -1016,9 +1107,7 @@ def test_jacobian_plowrank():
         # Test solve against PMat_dense with rcond=None
         regul = 1e-2
         solve_dense = (
-            PMatDense(lc, generator, data=dense_tensor)
-            .solve(J, regul=regul)
-            .to_torch()
+            PMatDense(lc, generator, data=dense_tensor).solve(J, regul=regul).to_torch()
         )
 
         for solve in ["default", "svd", "gram_eigh"]:
@@ -1228,8 +1317,61 @@ def test_example_passing():
 def test_shared_parameters():
     # test that shared parameters (e.g. using twice the same layer)
     # is detected and raises an error
-    model = nn.Sequential(*[nn.Linear(4, 4)] * 2)
+    layer = nn.Linear(4, 4)
+    model = nn.Sequential(*[layer] * 2)
     d = torch.rand((5, 4))
 
     with pytest.raises(NotImplementedError):
-        J = Jacobian(model, (d,), lambda x: model(x))
+        Jacobian(model, (d,), lambda x: model(x))
+
+    lc = LayerCollection()
+    lc.add_layer_from_model(model, layer)
+    with pytest.raises(NotImplementedError, match="Passing"):
+        Jacobian(model, (d,), lambda x: model(x), layer_collection=lc)
+
+
+def test_tied_weights():
+    loader, _, _, model, function = get_tied_weights_task()
+    single_layer = LayerCollection()
+    single_layer.add_layer_from_model(model, model.head_layer)
+    # only a single layer, this should work
+    Jacobian(model, loader, function, layer_collection=single_layer)
+
+    loader, _, _, model, function = get_tied_weights_task()
+    both_layers = LayerCollection.from_model(model)
+    # 2 layers with tied weights, this should fail
+    with pytest.raises(
+        NotImplementedError,
+        match="shared parameters between modules 'embedding_layer' and 'head_layer'",
+    ):
+        Jacobian(model, loader, function, layer_collection=both_layers)
+
+    # this is an unrelated layer
+    loader, _, _, model, function = get_tied_weights_task()
+    lc = LayerCollection()
+    lc.add_layer_from_model(model, model.middle_layer)
+    # don't raise
+    Jacobian(model, loader, function, layer_collection=lc)
+
+
+def test_empty_lc_or_wrong_func():
+    for get_task in [get_fullyconnect_task]:
+        loader, lc, parameters, model, og_function = get_task()
+
+        def function(input, target):
+            return target.to(dtype=input.dtype)
+
+        generator = TorchHooksJacobianBackend(
+            model=model,
+            function=function,
+        )
+        with pytest.raises(RuntimeError):
+            PMatDense(generator=generator, examples=loader, layer_collection=lc)
+
+        generator = TorchHooksJacobianBackend(
+            model=model,
+            function=og_function,
+        )
+        empty_lc = LayerCollection()
+        with pytest.raises(RuntimeError):
+            PMatDense(generator=generator, examples=loader, layer_collection=empty_lc)

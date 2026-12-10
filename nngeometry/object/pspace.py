@@ -2,7 +2,6 @@ import math
 import warnings
 from abc import ABC, abstractmethod
 from collections import OrderedDict, defaultdict
-from functools import lru_cache
 
 import torch
 
@@ -707,8 +706,8 @@ class PMatKFAC(PMatAbstract):
        decomposition, ESAIM 2023
 
     :param strategy: How to compute Kronecker factors. "kfac" is the default
-        strategy from the KFAC/KFE papers. "one_iter_kpsvd" uses one power
-        iteration as described in (3).
+    strategy from the KFAC/KFE papers. "one_iter_kpsvd" uses one power
+    iteration as described in (3).
     :type strategy: str
     """
 
@@ -731,6 +730,12 @@ class PMatKFAC(PMatAbstract):
             )
         else:
             self.data = data
+
+    def update_kpsvd(self, examples):
+        """Update the Kronecker factors by one KPSVD iteration."""
+        self.data = self.generator.get_one_iter_kpsvd(
+            self.data, examples, layer_collection=self.layer_collection
+        )
 
     def trace(self):
         return sum([torch.trace(a) * torch.trace(g) for a, g in self.data.values()])
@@ -1055,9 +1060,17 @@ class PMatKFAC(PMatAbstract):
 class PMatEKFAC(PMatAbstract):
     """
     EKFAC representation from
-    *George, Laurent et al., Fast Approximate Natural Gradient Descent
-    in a Kronecker-factored Eigenbasis, NeurIPS 2018*
 
+    1. George, Laurent, Bouthillier, Ballas and Vincent, Fast approximate natural
+        gradient descent in a kronecker factored eigenbasis, NeurIPS 2018
+    2. Koroko, Anciaux-Sedrakian and Gharbia, Efficient approximations of the
+        fisher matrix in neural networks using kronecker product singular value
+        decomposition, ESAIM 2023
+
+    :param strategy: How to compute Kronecker factors. "kfac" is the default
+    strategy from the KFAC/KFE papers. "one_iter_kpsvd" uses one power
+    iteration as described in (3).
+    :type strategy: str
     """
 
     def __init__(
@@ -1103,6 +1116,15 @@ class PMatEKFAC(PMatAbstract):
         else:
             self.data = data
             self._kfac_coefficients = False
+
+    def __getstate__(self):
+        state = super().__getstate__()
+        state["_kfac_coefficients"] = self._kfac_coefficients
+        return state
+
+    def __setstate__(self, state_dict):
+        super().__setstate__(state_dict)
+        self._kfac_coefficients = state_dict["_kfac_coefficients"]
 
     def get_device(self):
         return next(iter(self.data[1].values())).device
@@ -1640,10 +1662,8 @@ class PMatLowRank(PMatAbstract):
 
         if solve in ["default", "solve"]:
             if rcond is not None:
-                raise NotImplementedError(
-                    """rcond is not supported with default solve,
-                     use solve='eigendecomposition' instead."""
-                )
+                raise NotImplementedError("""rcond is not supported with default solve,
+                     use solve='eigendecomposition' instead.""")
             gram_solution = torch.cholesky_solve(
                 torch.mv(self.data.view(-1, self.data.size(-1)), dw).view(-1, 1),
                 self._gram_cholesky(regul),
@@ -1676,10 +1696,8 @@ class PMatLowRank(PMatAbstract):
 
         if solve in ["default", "solve"]:
             if rcond is not None:
-                raise NotImplementedError(
-                    """rcond is not supported with default solve,
-                     using solve='eigendecomposition' instead."""
-                )
+                raise NotImplementedError("""rcond is not supported with default solve,
+                     using solve='eigendecomposition' instead.""")
             gram_solutions = torch.cholesky_solve(
                 torch.mm(self.data.view(-1, self.data.size(-1)), J.t()),
                 self._gram_cholesky(regul),
