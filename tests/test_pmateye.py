@@ -3,12 +3,13 @@ import torch
 from tasks import get_conv_bn_task
 
 from nngeometry.metrics import FIM
-from nngeometry.object.map import PFMapDense
+from nngeometry.object.map import PFMapDense, PFMapFactored
 from nngeometry.object.pspace import PMatEye
 from nngeometry.object.vector import random_pvector
 
 
-def test_pmateye():
+@pytest.mark.parametrize("pfmap_class", [PFMapDense, PFMapFactored])
+def test_pmateye(pfmap_class):
     get_task = get_conv_bn_task
 
     loader, lc, parameters, model, function = get_task()
@@ -48,7 +49,7 @@ def test_pmateye():
         stacked_v = torch.stack([c**i * v.to_torch() for i in range(6)]).reshape(
             2, 3, -1
         )
-        jaco = PFMapDense(
+        jaco = pfmap_class(
             generator=None,
             data=stacked_mv + regul * stacked_v,
             layer_collection=lc,

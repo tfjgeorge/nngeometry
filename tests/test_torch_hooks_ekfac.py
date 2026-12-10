@@ -62,7 +62,8 @@ def test_pspace_ekfac_vs_kfac():
 
 
 @pytest.mark.filterwarnings("ignore:It is required")
-def test_pspace_ekfac_vs_direct():
+@pytest.mark.parametrize("pfmap_class", [PFMapDense, PFMapFactored])
+def test_pspace_ekfac_vs_direct(pfmap_class):
     """
     Check EKFAC basic operations against direct computation using
     to_torch
@@ -148,7 +149,7 @@ def test_pspace_ekfac_vs_direct():
             stacked_v = torch.stack([c**i * v.to_torch() for i in range(6)]).reshape(
                 2, 3, -1
             )
-            jaco = PFMapDense(
+            jaco = pfmap_class(
                 generator=generator,
                 data=stacked_mv + regul * stacked_v,
                 layer_collection=lc,

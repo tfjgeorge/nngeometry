@@ -465,6 +465,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
             layerid_to_mod,
             layer_collection,
         )
+        forward = partial(self._forward, layerid_to_mod.values())
 
         loader = self._get_dataloader(examples)
         n_examples = len(loader.sampler)
@@ -475,21 +476,16 @@ class TorchHooksJacobianBackend(AbstractBackend):
         self._buffer["start"] = 0
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
-            inputs = d[0]
-            grad_wrt = self._infer_differentiable_leafs(inputs, layerid_to_mod.values())
-            bs = inputs.size(0)
-            output = self.function(*d).view(bs, -1).sum(dim=0)
+            output, backward = forward(*d)
+            output = output.sum(dim=0)
             n_output = output.size(-1)
             self._buffer["n_output"] = n_output
             for self._buffer["i_output"] in range(n_output):
-                retain_graph = self._buffer["i_output"] < n_output - 1
-                torch.autograd.grad(
+                backward(
                     output[self._buffer["i_output"]],
-                    grad_wrt,
-                    retain_graph=retain_graph,
-                    only_inputs=True,
+                    retain_graph=self._buffer["i_output"] < n_output - 1,
                 )
-            self._buffer["start"] += inputs.size(0)
+            self._buffer["start"] += d[0].size(0)
         # TODO: centering
         return self._buffer["blocks"]
 

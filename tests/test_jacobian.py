@@ -20,7 +20,8 @@ from nngeometry.object.vector import random_fvector, random_pvector
 nonlinear_tasks = [get_conv_gn_task, get_fullyconnect_task, get_conv_task]
 
 
-def test_jacobian():
+@pytest.mark.parametrize("representation", [PFMapDense, PFMapFactored])
+def test_jacobian(representation):
     for get_task in nonlinear_tasks:
         loader, lc, parameters, model, function = get_task()
 
@@ -29,7 +30,7 @@ def test_jacobian():
             function=function,
             loader=loader,
             layer_collection=lc,
-            representation=PFMapDense,
+            representation=representation,
         )
         gram = GramMatrix(
             model=model,
