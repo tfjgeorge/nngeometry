@@ -1,0 +1,334 @@
+from abc import ABC, abstractmethod
+
+import torch
+
+from nngeometry.maths import kronecker
+
+
+class PBlock(ABC):
+    """Abstract representation of a single parameter-space matrix block."""
+
+    @abstractmethod
+    def to_torch(self):
+        raise NotImplementedError
+
+    @abstractmethod
+    def trace(self):
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_diag(self):
+        raise NotImplementedError
+
+    @abstractmethod
+    def norm(self, ord=None):  # noqa: A002
+        raise NotImplementedError
+
+    @abstractmethod
+    def get_device(self):
+        raise NotImplementedError
+
+    def mv(self, vector):
+        raise NotImplementedError
+
+    def solve(self, vector, regul=1e-8, solve="solve"):
+        raise NotImplementedError
+
+    def inv(self, regul=1e-8):
+        raise NotImplementedError
+
+    def mm(self, other):
+        raise NotImplementedError
+
+
+class PBlockDense(PBlock):
+    """Dense representation of the block associated with one layer."""
+
+    def __init__(self, data):
+        self.data = data
+
+    def to_torch(self):
+        return self.data
+
+    def trace(self):
+        return torch.trace(self.data)
+
+    def get_diag(self):
+        return torch.diag(self.data)
+
+    def norm(self, ord=None):  # noqa: A002
+        return torch.linalg.norm(self.data, ord=ord)
+
+    def get_device(self):
+        return self.data.device
+
+    def mv(self, vector):
+        return torch.mv(self.data, vector)
+
+    def solve(self, vector, regul=1e-8, solve="solve"):
+        if callable(solve):
+            solve_fn = solve
+        elif solve in ("solve", "default"):
+            solve_fn = torch.linalg.solve
+        else:
+            raise NotImplementedError
+        regularized = self.data + regul * torch.eye(
+            self.data.size(0), device=self.data.device, dtype=self.data.dtype
+        )
+        return solve_fn(regularized, vector)
+
+    def inv(self, regul=1e-8):
+        return PBlockDense(
+            torch.linalg.inv(
+                self.data
+                + regul
+                * torch.eye(
+                    self.data.size(0), device=self.data.device, dtype=self.data.dtype
+                )
+            )
+        )
+
+    def mm(self, other):
+        return PBlockDense(torch.mm(self.data, other.to_torch()))
+
+    def __add__(self, other):
+        return PBlockDense(self.data + other.to_torch())
+
+    def __sub__(self, other):
+        return PBlockDense(self.data - other.to_torch())
+
+    def __rmul__(self, value):
+        return PBlockDense(value * self.data)
+
+
+class PBlockKFAC(PBlock):
+    """Kronecker-factored representation of a single layer block."""
+
+    def __init__(self, a, g, layer=None):
+        self.a = a
+        self.g = g
+        self.layer = layer
+
+    def __iter__(self):
+        return iter((self.a, self.g))
+
+    def __getitem__(self, index):
+        return (self.a, self.g)[index]
+
+    def to_torch(self, layer=None, split_weight_bias=True):
+        if layer is None:
+            layer = self.layer
+        if layer is None:
+            return kronecker(self.g, self.a)
+        if split_weight_bias and layer.has_bias():
+            return torch.cat(
+                [
+                    torch.cat(
+                        [
+                            kronecker(
+                                self.g, self.a[:-1, :-1], transpose=layer.transposed
+                            ),
+                            kronecker(
+                                self.g, self.a[:-1, -1:], transpose=layer.transposed
+                            ),
+                        ],
+                        dim=1,
+                    ),
+                    torch.cat(
+                        [
+                            kronecker(
+                                self.g, self.a[-1:, :-1], transpose=layer.transposed
+                            ),
+                            kronecker(
+                                self.g, self.a[-1:, -1:], transpose=layer.transposed
+                            ),
+                        ],
+                        dim=1,
+                    ),
+                ],
+                dim=0,
+            )
+        return kronecker(self.g, self.a, transpose=layer.transposed)
+
+    def trace(self):
+        return torch.trace(self.a) * torch.trace(self.g)
+
+    def get_diag(self, layer=None, split_weight_bias=True):
+        if layer is None:
+            return torch.diag(self.g).view(-1, 1) * torch.diag(self.a).view(1, -1)
+        a, g = (self.g, self.a) if layer.transposed else (self.a, self.g)
+        diag = torch.diag(g).view(-1, 1) * torch.diag(a).view(1, -1)
+        if split_weight_bias and layer.has_bias():
+            return torch.cat([diag[:, :-1].reshape(-1), diag[:, -1:].reshape(-1)])
+        return diag.reshape(-1)
+
+    def norm(self, ord=None):  # noqa: A002
+        return torch.linalg.norm(self.a, ord=ord) * torch.linalg.norm(self.g, ord=ord)
+
+    def get_device(self):
+        return self.a.device
+
+    def mv(self, vector, layer):
+        a, g = (self.g, self.a) if layer.transposed else (self.a, self.g)
+        weight = vector[0]
+        shape = weight.size()
+        values = weight.view(shape[0], -1)
+        if layer.has_bias():
+            values = torch.cat([values, vector[1].unsqueeze(1)], dim=1)
+        result = torch.mm(torch.mm(g, values), a)
+        if layer.has_bias():
+            return result[:, :-1].contiguous().view(*shape), result[:, -1].contiguous()
+        return (result.view(*shape),)
+
+    def vTMv(self, vector, layer):
+        weight = vector[0]
+        values = weight.view(weight.size(0), -1)
+        if layer.has_bias():
+            values = torch.cat([values, vector[1].unsqueeze(1)], dim=1)
+        a, g = (self.g, self.a) if layer.transposed else (self.a, self.g)
+        return torch.sum(torch.mm(torch.mm(g, values), a) * values)
+
+    def inv(self, regul=1e-8, use_pi=True):
+        if use_pi:
+            pi = (
+                torch.trace(self.a)
+                / torch.trace(self.g)
+                * self.g.size(0)
+                / self.a.size(0)
+            ) ** 0.5
+        else:
+            pi = 1
+        inv_a = torch.linalg.inv(
+            self.a
+            + pi
+            * regul**0.5
+            * torch.eye(self.a.size(0), device=self.a.device, dtype=self.a.dtype)
+        )
+        inv_g = torch.linalg.inv(
+            self.g
+            + regul**0.5
+            / pi
+            * torch.eye(self.g.size(0), device=self.g.device, dtype=self.g.dtype)
+        )
+        return PBlockKFAC(inv_a, inv_g)
+
+    def mm(self, other):
+        return PBlockKFAC(torch.mm(self.a, other.a), torch.mm(self.g, other.g))
+
+
+class PBlockEKFAC(PBlock):
+    """Eigenvalue-corrected Kronecker block for one layer."""
+
+    def __init__(self, evecs, diag, layer=None):
+        self.evecs = evecs
+        self.diag = diag
+        self.layer = layer
+
+    def to_torch(self, layer=None, split_weight_bias=True):
+        if layer is None:
+            layer = self.layer
+        kfe = self.get_KFE(layer, split_weight_bias=split_weight_bias)
+        return torch.mm(kfe, torch.mm(torch.diag(self.diag.reshape(-1)), kfe.t()))
+
+    def get_KFE(self, layer, split_weight_bias=True):
+        evecs_a, evecs_g = self.evecs
+        if split_weight_bias and layer.has_bias():
+            return torch.cat(
+                [
+                    kronecker(evecs_g, evecs_a[:-1, :], transpose=layer.transposed),
+                    kronecker(evecs_g, evecs_a[-1:, :], transpose=layer.transposed),
+                ],
+                dim=0,
+            )
+        return kronecker(evecs_g, evecs_a, transpose=layer.transposed)
+
+    def trace(self):
+        return self.diag.sum()
+
+    def get_device(self):
+        return self.diag.device
+
+    def get_KFE_diag(self):
+        return self.diag.reshape(-1)
+
+    def get_diag(self, layer=None, split_weight_bias=True):
+        if layer is None:
+            layer = self.layer
+        return torch.diag(self.to_torch(layer, split_weight_bias=split_weight_bias))
+
+    def mv(self, vector, layer):
+        evecs_a, evecs_g = self.evecs
+        if layer.transposed:
+            evecs_a, evecs_g = evecs_g, evecs_a
+        weight = vector[0]
+        shape = weight.size()
+        values = weight.view(shape[0], -1)
+        if layer.has_bias():
+            values = torch.cat([values, vector[1].unsqueeze(1)], dim=1)
+        projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
+        diag = self.diag.reshape(projected.size())
+        result = torch.mm(torch.mm(evecs_g, projected * diag), evecs_a.t())
+        if layer.has_bias():
+            return (
+                result[:, :-1].contiguous().view(*shape),
+                result[:, -1].contiguous(),
+            )
+        return (result.view(*shape),)
+
+    def solve(self, vector, layer, regul=1e-8, solve="default"):
+        if solve not in ("default", "lstsq"):
+            raise NotImplementedError
+        evecs_a, evecs_g = self.evecs
+        if layer.transposed:
+            evecs_a, evecs_g = evecs_g, evecs_a
+        weight = vector[0]
+        shape = weight.size()
+        values = weight.view(shape[0], -1)
+        if layer.has_bias():
+            values = torch.cat([values, vector[1].unsqueeze(1)], dim=1)
+        projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
+        diag = self.diag.reshape(projected.size())
+        if solve == "default":
+            projected = projected / (diag + regul)
+        else:
+            projected = torch.where(diag <= regul, 0, projected / diag)
+        result = torch.mm(torch.mm(evecs_g, projected), evecs_a.t())
+        if layer.has_bias():
+            return (
+                result[:, :-1].contiguous().view(*shape),
+                result[:, -1].contiguous(),
+            )
+        return (result.view(*shape),)
+
+    def mapTMmap(self, values, layer, reduction="sum"):
+        evecs_a, evecs_g = self.evecs
+        if layer.transposed:
+            evecs_a, evecs_g = evecs_g, evecs_a
+        shape = values[0].size()
+        weight = values[0].view(shape[0], shape[1], shape[2], -1)
+        if layer.has_bias():
+            weight = torch.cat([weight, values[1].unsqueeze(3)], dim=3)
+        projected = torch.einsum("ijkl,ka,lb->ijab", weight, evecs_g, evecs_a)
+        projected = projected.reshape(shape[0] * shape[1], -1) ** 2
+        quadratic = torch.mv(projected, self.diag.reshape(-1)).view(shape[:2])
+        if reduction == "sum":
+            return quadratic.sum(dim=0)
+        if reduction == "diag":
+            return quadratic
+        raise NotImplementedError
+
+    def norm(self, ord=None):  # noqa: A002
+        values = self.diag.reshape(-1)
+        if ord is None or ord == "fro":
+            return torch.linalg.vector_norm(values)
+        if ord == 2:
+            return values.max()
+        if ord == -2:
+            return values.min()
+        raise RuntimeError(f"Order {ord} not supported.")
+
+    def __iter__(self):
+        return iter((self.evecs, self.diag))
+
+    def __getitem__(self, index):
+        return (self.evecs, self.diag)[index]

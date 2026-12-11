@@ -18,7 +18,7 @@ from utils import angle
 from nngeometry.backend import TorchHooksJacobianBackend
 from nngeometry.layercollection import LayerCollection
 from nngeometry.maths import kronecker
-from nngeometry.object.pspace import PMatBlockDiag, PMatKFAC
+from nngeometry.object import PBlockKFAC, PMatBlockDiag, PMatBlocks, PMatKFAC
 from nngeometry.object.vector import PVector, random_pvector
 
 if torch.cuda.is_available():
@@ -341,6 +341,19 @@ def test_kfac():
         mv_back = M_kfac.solve(mv2 + regul * mv_kfac, regul=regul)
         torch.testing.assert_close(
             mv_kfac.to_torch(), mv_back.to_torch(), atol=1e-3, rtol=1e-3
+        )
+
+
+def test_kfac_uses_block_representation():
+    loader, lc, _, model, function = get_linear_3d_task()
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    matrix = PMatKFAC(generator=generator, examples=loader, layer_collection=lc)
+    assert isinstance(matrix, PMatBlocks)
+    assert all(isinstance(block, PBlockKFAC) for block in matrix.data.values())
+    for layer_id, layer in lc.layers.items():
+        torch.testing.assert_close(
+            matrix.data[layer_id].to_torch(layer),
+            matrix.get_block_torch(layer_id, layer),
         )
 
 
