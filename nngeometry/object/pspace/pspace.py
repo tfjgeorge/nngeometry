@@ -1,7 +1,7 @@
 import math
 import warnings
 from abc import ABC, abstractmethod
-from collections import OrderedDict, defaultdict
+from collections import defaultdict
 
 import torch
 
@@ -836,6 +836,21 @@ class PMatBlockDiag(PMatAbstract):
             generator=self.generator, data=data, layer_collection=self.layer_collection
         )
 
+    def pow(self, power, regul=1e-8, impl="default"):
+        self._operation_hooks()
+        if not all(hasattr(block, "pow") for block in self.data.values()):
+            raise NotImplementedError
+        data = {
+            layer_id: block.pow(power, regul=regul, impl=impl)
+            for layer_id, block in self.data.items()
+        }
+        return PMatBlockDiag(
+            generator=self.generator, data=data, layer_collection=self.layer_collection
+        )
+
+    def __pow__(self, power):
+        return self.pow(power)
+
     def mapTMmap(self, pfmap, reduction="sum"):
         self._operation_hooks()
         return PMatAbstract.mapTMmap(self, pfmap, reduction=reduction)
@@ -1014,20 +1029,7 @@ class PMatKFAC(PMatBlockDiag):
 
 
 class PMatEKFAC(PMatBlockDiag):
-    """
-    EKFAC representation from
-
-    1. George, Laurent, Bouthillier, Ballas and Vincent, Fast approximate natural
-        gradient descent in a kronecker factored eigenbasis, NeurIPS 2018
-    2. Koroko, Anciaux-Sedrakian and Gharbia, Efficient approximations of the
-        fisher matrix in neural networks using kronecker product singular value
-        decomposition, ESAIM 2023
-
-    :param strategy: How to compute Kronecker factors. "kfac" is the default
-    strategy from the KFAC/KFE papers. "one_iter_kpsvd" uses one power
-    iteration as described in (3).
-    :type strategy: str
-    """
+    """EKFAC matrix represented by one :class:`PBlockEKFAC` per layer."""
 
     def __init__(
         self,
@@ -1040,15 +1042,20 @@ class PMatEKFAC(PMatBlockDiag):
         **kwargs,
     ):
         self._check_data_examples(data, examples)
+        ekfac_layer_ids = set(layer_collection.layers)
         if isinstance(data, tuple) and len(data) == 2:
             evecs, diags = data
             data = {
                 layer_id: (evecs[layer_id], diags[layer_id])
                 for layer_id in layer_collection.layers
             }
-        self._kfac_coefficients = data is None or any(
-            not isinstance(block, (PBlockEKFAC, tuple))
-            for block in (data.values() if isinstance(data, dict) else ())
+        self._ekfac_layer_ids = ekfac_layer_ids
+        self._kfac_coefficients = bool(ekfac_layer_ids) and (
+            data is None
+            or any(
+                not isinstance(data[layer_id], (PBlockEKFAC, tuple))
+                for layer_id in ekfac_layer_ids
+            )
         )
         super().__init__(
             layer_collection=layer_collection,
@@ -1071,129 +1078,9 @@ class PMatEKFAC(PMatBlockDiag):
     def diags(self):
         return {layer_id: block.diag for layer_id, block in self.data.items()}
 
-    def __getstate__(self):
-        state = super().__getstate__()
-        state["_kfac_coefficients"] = self._kfac_coefficients
-        return state
-
-    def __setstate__(self, state_dict):
-        super().__setstate__(state_dict)
-        self._kfac_coefficients = state_dict["_kfac_coefficients"]
-
     def get_KFE(self, layer_id, layer, split_weight_bias=True):
-        """
-        Returns a dict index by layers, of dense eigenvectors constructed from
-        Kronecker-factored eigenvectors
-
-        - split_weight_bias (bool): if True then the parameters are ordered in
-        the same way as in the dense or blockdiag representation, but it
-        involves more operations. Otherwise the coefficients corresponding
-        to the bias are mixed between coefficients of the weight matrix
-        """
         return self.data[layer_id].get_KFE(layer, split_weight_bias=split_weight_bias)
 
-    def update_diag(self, examples):
-        """
-        Will update the diagonal in the KFE (aka the approximate eigenvalues)
-        using current values of the model's parameters
-        """
-        evecs = self.evecs
-        diags = self.generator.get_kfe_diag(
-            evecs, examples, layer_collection=self.layer_collection
-        )
-        self.data = {
-            layer_id: PBlockEKFAC(evecs[layer_id], diags[layer_id])
-            for layer_id in self.layer_collection.layers
-        }
-        for layer_id, block in self.data.items():
-            block.layer = self.layer_collection.layers[layer_id]
-        self._kfac_coefficients = False
-
-    def mapTMmap(self, pfmap, reduction="sum"):
-        self._operation_hooks()
-        norm2 = 0
-        lc_merged = self.layer_collection.merge(pfmap.layer_collection)
-        for layer_id, layer, vals in pfmap.iter_by_layer():
-            if layer_id in lc_merged.layers:
-                norm2 += self.data[layer_id].mapTMmap(vals, layer, reduction)
-        return norm2
-
-    def inv(self, regul=1e-8):
-        self._operation_hooks()
-        return self.pow(-1, regul=regul)
-
-    def pinv(self, atol=1e-8):
-        self._operation_hooks()
-        return self.pow(-1, regul=atol, impl="lstsq")
-
-    def pow(self, pow, regul=1e-8, impl="default"):
-        self._operation_hooks()
-        data = {
-            layer_id: block.pow(pow, regul=regul, impl=impl)
-            for layer_id, block in self.data.items()
-        }
-        return PMatEKFAC(
-            generator=self.generator,
-            data=data,
-            layer_collection=self.layer_collection,
-        )
-
-    def __pow__(self, pow):
-        self._operation_hooks()
-        return self.pow(pow)
-
-    def solvePVec(self, x, regul=1e-8, solve="default"):
-        self._operation_hooks()
-        if solve not in ["default", "lstsq"]:
-            raise NotImplementedError
-
-        vs_dict = x.to_dict()
-        out_dict = dict()
-        lc_merged = self.layer_collection.merge(x.layer_collection)
-        for layer_id, layer in lc_merged.layers.items():
-            out_dict[layer_id] = self.data[layer_id].solve(
-                vs_dict[layer_id], layer, regul=regul, solve=solve
-            )
-        return PVector(layer_collection=lc_merged, dict_repr=out_dict)
-
-    def solvePFMap(self, x, regul=1e-8, solve="default"):
-        self._operation_hooks()
-        if solve not in ["default", "lstsq"]:
-            raise NotImplementedError
-
-        out_dict = OrderedDict()
-        lc_merged = self.layer_collection.merge(x.layer_collection)
-        for layer_id, layer, vals in x.iter_by_layer():
-            if layer_id not in lc_merged.layers:
-                continue
-            out_dict[layer_id] = self.data[layer_id].solvePFMap(
-                vals, layer, regul=regul, solve=solve
-            )
-
-        return PFMapDense.from_dict(
-            generator=self.generator,
-            data_dict=out_dict,
-            layer_collection=lc_merged,
-        )
-
-    def __rmul__(self, x):
-        data = {
-            layer_id: PBlockEKFAC(block.evecs, x * block.diag)
-            for layer_id, block in self.data.items()
-        }
-        return PMatEKFAC(
-            generator=self.generator,
-            data=data,
-            layer_collection=self.layer_collection,
-        )
-
-    def _check_diag_updated(self):
-        if self._kfac_coefficients:
-            warnings.warn(
-                UserWarning("""It is required that you call .update_diag to obtain
-                          the true EKFAC matrix, otherwise the representation is equivalent
-                          to using KFAC""")
-            )
 
 class PMatImplicit(PMatAbstract):
     """
