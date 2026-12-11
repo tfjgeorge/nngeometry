@@ -1,5 +1,4 @@
 from enum import StrEnum
-from functools import partial
 
 import torch
 from torch.distributions.multivariate_normal import MultivariateNormal

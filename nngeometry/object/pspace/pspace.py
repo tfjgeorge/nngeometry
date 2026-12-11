@@ -946,9 +946,7 @@ class PMatKFAC(PMatBlockDiag):
             generator=generator,
             data=data,
             examples=examples,
-            block_types={
-                layer_id: PBlockKFAC for layer_id in layer_collection.layers
-            },
+            block_types={layer_id: PBlockKFAC for layer_id in layer_collection.layers},
             strategy=strategy,
             **kwargs,
         )
@@ -970,8 +968,8 @@ class PMatKFAC(PMatBlockDiag):
         self.evals = dict()
         self.evecs = dict()
         for layer_id, block in self.data.items():
-            (evals_a, evecs_a), (evals_g, evecs_g) = (
-                block.compute_eigendecomposition(impl=impl)
+            (evals_a, evecs_a), (evals_g, evecs_g) = block.compute_eigendecomposition(
+                impl=impl
             )
             self.evals[layer_id] = (evals_a, evals_g)
             self.evecs[layer_id] = (evecs_a, evecs_g)
@@ -1014,9 +1012,7 @@ class PMatEKFAC(PMatBlockDiag):
             generator=generator,
             data=data,
             examples=examples,
-            block_types={
-                layer_id: PBlockEKFAC for layer_id in layer_collection.layers
-            },
+            block_types={layer_id: PBlockEKFAC for layer_id in layer_collection.layers},
             eigendecomposition=eigendecomposition,
             strategy=strategy,
             **kwargs,
@@ -1351,9 +1347,7 @@ class PMatEKFACBlockDiag(PMatBlockDiag):
                 if layer_id not in ekfac_layer_ids
             }
         block_types = {
-            layer_id: (
-                PBlockEKFAC if layer_id in ekfac_layer_ids else PBlockDense
-            )
+            layer_id: (PBlockEKFAC if layer_id in ekfac_layer_ids else PBlockDense)
             for layer_id in layer_collection.layers
         }
         self._kfac_coefficients = bool(ekfac_layer_ids) and (

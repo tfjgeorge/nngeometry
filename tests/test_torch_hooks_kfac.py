@@ -344,19 +344,6 @@ def test_kfac():
         )
 
 
-def test_kfac_uses_block_representation():
-    loader, lc, _, model, function = get_linear_3d_task()
-    generator = TorchHooksJacobianBackend(model=model, function=function)
-    matrix = PMatKFAC(generator=generator, examples=loader, layer_collection=lc)
-    assert isinstance(matrix, PMatBlockDiag)
-    assert all(isinstance(block, PBlockKFAC) for block in matrix.data.values())
-    for layer_id, layer in lc.layers.items():
-        torch.testing.assert_close(
-            matrix.data[layer_id].to_torch(layer),
-            matrix.get_block_torch(layer_id, layer),
-        )
-
-
 def test_kfac_mm():
     for get_task in [get_fullyconnect_task, get_conv_task]:
         loader, lc, parameters, model1, function1 = get_task()

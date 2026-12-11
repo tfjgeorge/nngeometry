@@ -31,4 +31,7 @@ __all__ = [
     "PMatQuasiDiag",
     "PMatEKFACBlockDiag",
     "PMatEye",
+    "PBlockDense",
+    "PBlockEKFAC",
+    "PBlockKFAC",
 ]
