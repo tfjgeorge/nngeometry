@@ -73,6 +73,21 @@ def test_ekfac_uses_block_representation():
         )
 
 
+def test_ekfac_block_power_modes():
+    evecs = (torch.eye(2), torch.eye(2))
+    diag = torch.tensor([[0.0, 0.5], [1.0, 2.0]])
+    block = PBlockEKFAC(evecs, diag)
+
+    default = block.pow(2, regul=0.1)
+    torch.testing.assert_close(default.diag, (diag + 0.1) ** 2)
+
+    lstsq = block.pow(-1, regul=0.5, impl="lstsq")
+    torch.testing.assert_close(lstsq.diag, torch.where(diag <= 0.5, 0, diag**-1))
+
+    with pytest.raises(NotImplementedError):
+        block.pow(2, impl="unsupported")
+
+
 @pytest.mark.filterwarnings("ignore:It is required")
 def test_pspace_ekfac_vs_direct():
     """

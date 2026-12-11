@@ -47,13 +47,13 @@ class PBlockDense(PBlock):
     def __init__(self, data):
         self.data = data
 
-    def to_torch(self):
+    def to_torch(self, layer=None, split_weight_bias=True):
         return self.data
 
     def trace(self):
         return torch.trace(self.data)
 
-    def get_diag(self):
+    def get_diag(self, layer=None, split_weight_bias=True):
         return torch.diag(self.data)
 
     def norm(self, ord=None):  # noqa: A002
@@ -62,8 +62,19 @@ class PBlockDense(PBlock):
     def get_device(self):
         return self.data.device
 
-    def mv(self, vector):
-        return torch.mv(self.data, vector)
+    def mv(self, vector, layer=None):
+        if layer is None:
+            return torch.mv(self.data, vector)
+        weight = vector[0]
+        values = weight.reshape(-1)
+        if layer.has_bias():
+            values = torch.cat([values, vector[1].reshape(-1)])
+        result = torch.mv(self.data, values)
+        weight_size = layer.weight.numel()
+        output = (result[:weight_size].view(*layer.weight.size),)
+        if layer.has_bias():
+            output += (result[weight_size:].view(*layer.bias.size),)
+        return output
 
     def solve(self, vector, regul=1e-8, solve="solve"):
         if callable(solve):
@@ -212,6 +223,32 @@ class PBlockKFAC(PBlock):
         )
         return PBlockKFAC(inv_a, inv_g)
 
+    def pow(self, power, regul=1e-8, use_pi=True):
+        if use_pi:
+            pi = (
+                torch.trace(self.a)
+                / torch.trace(self.g)
+                * self.g.size(0)
+                / self.a.size(0)
+            ) ** 0.5
+        else:
+            pi = 1
+        pow_a = torch.linalg.matrix_power(
+            self.a
+            + pi
+            * regul**0.5
+            * torch.eye(self.a.size(0), device=self.a.device, dtype=self.a.dtype),
+            power,
+        )
+        pow_g = torch.linalg.matrix_power(
+            self.g
+            + regul**0.5
+            / pi
+            * torch.eye(self.g.size(0), device=self.g.device, dtype=self.g.dtype),
+            power,
+        )
+        return PBlockKFAC(pow_a, pow_g)
+
     def mm(self, other):
         return PBlockKFAC(torch.mm(self.a, other.a), torch.mm(self.g, other.g))
 
@@ -299,6 +336,15 @@ class PBlockEKFAC(PBlock):
                 result[:, -1].contiguous(),
             )
         return (result.view(*shape),)
+
+    def pow(self, power, regul=1e-8, impl="default"):
+        if impl == "default":
+            diag = (self.diag + regul) ** power
+        elif impl == "lstsq":
+            diag = torch.where(self.diag <= regul, 0, self.diag**power)
+        else:
+            raise NotImplementedError
+        return PBlockEKFAC(self.evecs, diag, layer=self.layer)
 
     def mapTMmap(self, values, layer, reduction="sum"):
         evecs_a, evecs_g = self.evecs
