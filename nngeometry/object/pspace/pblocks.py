@@ -470,6 +470,27 @@ class PBlockEKFAC(PBlock):
             )
         return (result.view(*shape),)
 
+    def solvePFMap(self, values, layer, regul=1e-8, solve="default"):
+        if solve not in ("default", "lstsq"):
+            raise NotImplementedError
+        evecs_a, evecs_g = self.evecs
+        if layer.transposed:
+            evecs_a, evecs_g = evecs_g, evecs_a
+        shape = values[0].size()
+        weight = values[0].view(shape[0], shape[1], shape[2], -1)
+        if layer.has_bias():
+            weight = torch.cat([weight, values[1].unsqueeze(3)], dim=3)
+        projected = torch.einsum("ijkl,ka,lb->ijab", weight, evecs_g, evecs_a)
+        diag = self.diag.reshape(1, 1, *projected.shape[-2:])
+        if solve == "default":
+            projected = projected / (diag + regul)
+        else:
+            projected = torch.where(diag <= regul, 0, projected / diag)
+        result = torch.einsum("ijkl,ak,bl->ijab", projected, evecs_g, evecs_a)
+        if layer.has_bias():
+            return result[:, :, :, :-1].contiguous(), result[:, :, :, -1].contiguous()
+        return (result,)
+
     def pow(self, power, regul=1e-8, impl="default"):
         if impl == "default":
             diag = (self.diag + regul) ** power

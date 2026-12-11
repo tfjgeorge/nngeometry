@@ -686,21 +686,54 @@ class PMatBlockDiag(PMatAbstract):
 
     def solvePFMap(self, x, regul=1e-8, solve="solve"):
         if any(isinstance(block, PBlockEKFAC) for block in self.data.values()):
-            dense = x.to_torch()
-            shape = dense.size()
-            vectors = dense.reshape(-1, shape[-1])
-            solved = [
-                self.solvePVec(
-                    PVector(x.layer_collection, vector_repr=vector),
-                    regul=regul,
-                    solve=solve,
-                ).to_torch()
-                for vector in vectors
-            ]
-            return PFMapDense(
+            out_dict = {}
+            layer_collection = self.layer_collection.merge(x.layer_collection)
+            for layer_id, layer, values in x.iter_by_layer():
+                block = self.data[layer_id]
+                if isinstance(block, PBlockEKFAC):
+                    out_dict[layer_id] = block.solvePFMap(
+                        values, layer, regul=regul, solve=solve
+                    )
+                else:
+                    output_size, batch_size = values[0].shape[:2]
+                    vectors = [
+                        part.reshape(output_size * batch_size, -1) for part in values
+                    ]
+                    flat = torch.cat(vectors, dim=-1)
+                    dense_block = block.to_torch()
+                    if callable(solve):
+                        solve_fn = solve
+                    elif solve in ("default", "solve"):
+                        solve_fn = torch.linalg.solve
+                    else:
+                        raise NotImplementedError
+                    solved = solve_fn(
+                        dense_block
+                        + regul
+                        * torch.eye(
+                            dense_block.size(0),
+                            device=dense_block.device,
+                            dtype=dense_block.dtype,
+                        ),
+                        flat.t(),
+                    ).t()
+                    weight_size = layer.weight.numel()
+                    result = (
+                        solved[:, :weight_size].reshape(
+                            output_size, batch_size, *layer.weight.size
+                        ),
+                    )
+                    if layer.has_bias():
+                        result += (
+                            solved[:, weight_size:].reshape(
+                                output_size, batch_size, *layer.bias.size
+                            ),
+                        )
+                    out_dict[layer_id] = result
+            return PFMapDense.from_dict(
                 generator=self.generator,
-                data=torch.stack(solved).reshape(*shape),
-                layer_collection=x.layer_collection,
+                data_dict=out_dict,
+                layer_collection=layer_collection,
             )
         out_dict = {}
         layer_collection = self.layer_collection.merge(x.layer_collection)
@@ -1133,15 +1166,8 @@ class PMatEKFAC(PMatBlockDiag):
         for layer_id, layer, vals in x.iter_by_layer():
             if layer_id not in lc_merged.layers:
                 continue
-            block = self.data[layer_id]
-            v_kfe = self._proj_to_kfe_batched(vals, block.evecs, layer)
-            diag_view = block.diag.reshape(1, 1, *v_kfe.shape[-2:])
-            if solve == "default":
-                inv_kfe = v_kfe / (diag_view + regul)
-            else:
-                inv_kfe = torch.where(diag_view <= regul, 0, v_kfe / diag_view)
-            out_dict[layer_id] = self._proj_from_kfe_batched(
-                inv_kfe, block.evecs, layer
+            out_dict[layer_id] = self.data[layer_id].solvePFMap(
+                vals, layer, regul=regul, solve=solve
             )
 
         return PFMapDense.from_dict(
@@ -1168,59 +1194,6 @@ class PMatEKFAC(PMatBlockDiag):
                           the true EKFAC matrix, otherwise the representation is equivalent
                           to using KFAC""")
             )
-
-    def _proj_to_kfe(self, v, evecs, layer):
-        evecs_a, evecs_g = evecs
-        if layer.transposed:
-            evecs_a, evecs_g = evecs_g, evecs_a
-        vw = v[0].view(v[0].size(0), -1)
-        if layer.has_bias():
-            v = torch.cat([vw, v[1].unsqueeze(1)], dim=1)
-        else:
-            v = vw
-        return torch.mm(torch.mm(evecs_g.t(), v), evecs_a)
-
-    def _proj_to_kfe_batched(self, vs, evecs, layer):
-        evecs_a, evecs_g = evecs
-        if layer.transposed:
-            evecs_a, evecs_g = evecs_g, evecs_a
-        sw = vs[0].size()
-        vw = vs[0].view(sw[0], sw[1], sw[2], -1)
-        if layer.has_bias():
-            v = torch.cat([vw, vs[1].unsqueeze(3)], dim=3)
-        else:
-            v = vw
-
-        return torch.einsum("ijkl,ka,lb->ijab", v, evecs_g, evecs_a)
-
-    def _proj_from_kfe(self, v, evecs, layer):
-        evecs_a, evecs_g = evecs
-        if layer.transposed:
-            evecs_a, evecs_g = evecs_g, evecs_a
-        v_back = torch.mm(torch.mm(evecs_g, v), evecs_a.t())
-        if layer.has_bias():
-            v_back = (
-                v_back[:, :-1].contiguous().view(*layer.weight.size),
-                v_back[:, -1].contiguous(),
-            )
-        else:
-            v_back = (v_back.view(*layer.weight.size),)
-        return v_back
-
-    def _proj_from_kfe_batched(self, vs, evecs, layer):
-        evecs_a, evecs_g = evecs
-        if layer.transposed:
-            evecs_a, evecs_g = evecs_g, evecs_a
-        v_back = torch.einsum("ijkl,ak,bl->ijab", vs, evecs_g, evecs_a)
-        if layer.has_bias():
-            v_back = (
-                v_back[:, :, :, :-1].contiguous(),
-                v_back[:, :, :, -1].contiguous(),
-            )
-        else:
-            v_back = (v_back,)
-        return v_back
-
 
 class PMatImplicit(PMatAbstract):
     """
