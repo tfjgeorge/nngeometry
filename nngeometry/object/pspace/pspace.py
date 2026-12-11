@@ -537,9 +537,20 @@ class PMatBlockDiag(PMatAbstract):
             from_backend=from_backend,
             **kwargs,
         )
+        self._register_operation_hooks()
         for layer_id, block in self.data.items():
             if hasattr(block, "layer"):
                 block.layer = layer_collection.layers[layer_id]
+
+    def _register_operation_hooks(self):
+        if any(isinstance(block, PBlockEKFAC) for block in self.data.values()):
+            self._operation_callbacks = ("_check_diag_updated",)
+        else:
+            self._operation_callbacks = ()
+
+    def _operation_hooks(self):
+        for callback in self._operation_callbacks:
+            getattr(self, callback)()
 
     @staticmethod
     def _get_block_data(
@@ -611,7 +622,7 @@ class PMatBlockDiag(PMatAbstract):
         return cls(layer_collection=layer_collection, generator=generator, data=blocks)
 
     def trace(self):
-        self._check_diag_updated()
+        self._operation_hooks()
         return sum(block.trace() for block in self.data.values())
 
     def get_device(self):
@@ -623,7 +634,7 @@ class PMatBlockDiag(PMatAbstract):
         )
 
     def to_torch(self, split_weight_bias=True):
-        self._check_diag_updated()
+        self._operation_hooks()
         size = self.layer_collection.numel()
         first_layer_id, first_layer = next(iter(self.layer_collection.layers.items()))
         dtype = self.data[first_layer_id].get_diag(first_layer).dtype
@@ -639,7 +650,7 @@ class PMatBlockDiag(PMatAbstract):
         return matrix
 
     def get_diag(self, split_weight_bias=True):
-        self._check_diag_updated()
+        self._operation_hooks()
         return torch.cat(
             [
                 self.data[layer_id].get_diag(layer, split_weight_bias)
@@ -648,7 +659,7 @@ class PMatBlockDiag(PMatAbstract):
         )
 
     def mv(self, vector):
-        self._check_diag_updated()
+        self._operation_hooks()
         vector_dict = vector.to_dict()
         out_dict = {}
         layer_collection = self.layer_collection.merge(vector.layer_collection)
@@ -745,7 +756,7 @@ class PMatBlockDiag(PMatAbstract):
         )
 
     def norm(self, ord=None):  # noqa: A002
-        self._check_diag_updated()
+        self._operation_hooks()
         norm = math.inf if ord == -2 else 0
         for block in self.data.values():
             block_norm = block.norm(ord=ord)
@@ -762,7 +773,7 @@ class PMatBlockDiag(PMatAbstract):
         return norm
 
     def vTMv(self, vector):
-        self._check_diag_updated()
+        self._operation_hooks()
         vector_dict = vector.to_dict()
         norm2 = 0
         layer_collection = self.layer_collection.merge(vector.layer_collection)
@@ -793,7 +804,7 @@ class PMatBlockDiag(PMatAbstract):
         )
 
     def __rmul__(self, value):
-        self._check_diag_updated()
+        self._operation_hooks()
         data = {}
         for layer_id, block in self.data.items():
             if isinstance(block, PBlockEKFAC):
@@ -818,7 +829,7 @@ class PMatBlockDiag(PMatAbstract):
         )
 
     def mapTMmap(self, pfmap, reduction="sum"):
-        self._check_diag_updated()
+        self._operation_hooks()
         return PMatAbstract.mapTMmap(self, pfmap, reduction=reduction)
 
     def mm(self, other):
@@ -866,6 +877,7 @@ class PMatBlockDiag(PMatAbstract):
         super().__setstate__(state_dict)
         self._ekfac_layer_ids = state_dict.get("_ekfac_layer_ids", set())
         self._kfac_coefficients = state_dict.get("_kfac_coefficients", False)
+        self._register_operation_hooks()
 
 
 class PMatKFAC(PMatBlockDiag):
@@ -1120,7 +1132,7 @@ class PMatEKFAC(PMatBlockDiag):
         self._kfac_coefficients = False
 
     def mapTMmap(self, pfmap, reduction="sum"):
-        self._check_diag_updated()
+        self._operation_hooks()
         norm2 = 0
         lc_merged = self.layer_collection.merge(pfmap.layer_collection)
         for layer_id, layer, vals in pfmap.iter_by_layer():
@@ -1129,15 +1141,15 @@ class PMatEKFAC(PMatBlockDiag):
         return norm2
 
     def inv(self, regul=1e-8):
-        self._check_diag_updated()
+        self._operation_hooks()
         return self.pow(-1, regul=regul)
 
     def pinv(self, atol=1e-8):
-        self._check_diag_updated()
+        self._operation_hooks()
         return self.pow(-1, regul=atol, impl="lstsq")
 
     def pow(self, pow, regul=1e-8, impl="default"):
-        self._check_diag_updated()
+        self._operation_hooks()
         data = {
             layer_id: block.pow(pow, regul=regul, impl=impl)
             for layer_id, block in self.data.items()
@@ -1149,11 +1161,11 @@ class PMatEKFAC(PMatBlockDiag):
         )
 
     def __pow__(self, pow):
-        self._check_diag_updated()
+        self._operation_hooks()
         return self.pow(pow)
 
     def solvePVec(self, x, regul=1e-8, solve="default"):
-        self._check_diag_updated()
+        self._operation_hooks()
         if solve not in ["default", "lstsq"]:
             raise NotImplementedError
 
@@ -1167,7 +1179,7 @@ class PMatEKFAC(PMatBlockDiag):
         return PVector(layer_collection=lc_merged, dict_repr=out_dict)
 
     def solvePFMap(self, x, regul=1e-8, solve="default"):
-        self._check_diag_updated()
+        self._operation_hooks()
         if solve not in ["default", "lstsq"]:
             raise NotImplementedError
 

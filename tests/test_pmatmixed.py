@@ -1,3 +1,6 @@
+import warnings
+
+import pytest
 import torch
 from tasks import device, get_conv_bn_task
 from torch.utils.data import DataLoader
@@ -29,6 +32,20 @@ def test_pmatmixed_ekfac_uses_single_loader_pass():
     assert counting_loader.iterations == 1
     assert any(isinstance(block, PBlockEKFAC) for block in matrix.data.values())
     assert any(isinstance(block, PBlockDense) for block in matrix.data.values())
+
+
+def test_pmatmixed_ekfac_operation_hook_checks_diag_update():
+    loader, lc, _, model, function = get_conv_bn_task()
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    matrix = PMatEKFACBlockDiag(layer_collection=lc, generator=generator, examples=loader)
+
+    with pytest.warns(UserWarning, match=r"call \.update_diag"):
+        matrix.trace()
+
+    matrix.update_diag(loader)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        matrix.trace()
 
 
 def test_pmatmixed_ekfac():
