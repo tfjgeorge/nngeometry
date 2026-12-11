@@ -699,7 +699,7 @@ class PMatBlockDiag(PMatAbstract):
 
 
 class PMatBlocks(PMatAbstract):
-    """Block-diagonal matrix represented by one :class:`PBlockDense` per layer."""
+    """Block-diagonal matrix represented by one :class:`PBlock` per layer."""
 
     def __init__(self, layer_collection, generator, data=None, examples=None, **kwargs):
         self._check_data_examples(data, examples)
@@ -717,6 +717,42 @@ class PMatBlocks(PMatAbstract):
         for layer_id, block in self.data.items():
             if hasattr(block, "layer"):
                 block.layer = layer_collection.layers[layer_id]
+
+    @classmethod
+    def from_mapping(
+        cls,
+        layer_collection,
+        generator,
+        default_representation,
+        map_layers_to,
+        data=None,
+        examples=None,
+        **kwargs,
+    ):
+        layer_collections = defaultdict(LayerCollection)
+        for layer_id, layer in layer_collection.layers.items():
+            representation = map_layers_to.get(type(layer), default_representation)
+            layer_collections[representation].add_layer(layer_id, layer)
+
+        blocks = {}
+        for representation, sub_layer_collection in layer_collections.items():
+            sub_data = (
+                None
+                if data is None
+                else {
+                    layer_id: data[layer_id] for layer_id in sub_layer_collection.layers
+                }
+            )
+            sub_matrix = representation(
+                layer_collection=sub_layer_collection,
+                generator=generator,
+                data=sub_data,
+                examples=examples,
+                **kwargs,
+            )
+            blocks.update(sub_matrix.data)
+
+        return cls(layer_collection=layer_collection, generator=generator, data=blocks)
 
     def trace(self):
         self._check_diag_updated()
@@ -767,10 +803,14 @@ class PMatBlocks(PMatAbstract):
 
     def solve_block(self, d, layer_id, regul, solve):
         layer = self.layer_collection.layers[layer_id]
+        block = self.data[layer_id]
+        if isinstance(block, PBlockEKFAC):
+            return block.solve(d, layer, regul=regul, solve=solve)
+
         values = d[0].view(-1, layer.weight.numel())
         if layer.has_bias():
             values = torch.cat([values, d[1].view(-1, layer.bias.numel())], dim=1)
-        solution = self.data[layer_id].solve(values.t(), regul=regul, solve=solve).t()
+        solution = block.solve(values.t(), regul=regul, solve=solve).t()
         result = (solution[:, : layer.weight.numel()].view(-1, *layer.weight.size),)
         if layer.has_bias():
             result = (
@@ -784,13 +824,40 @@ class PMatBlocks(PMatAbstract):
         layer_collection = self.layer_collection.merge(x.layer_collection)
         for layer_id in layer_collection.layers:
             values = x.to_torch_layer(layer_id)
-            out_dict[layer_id] = tuple(
-                part[0]
-                for part in self.solve_block(values, layer_id, regul=regul, solve=solve)
-            )
+            if isinstance(self.data[layer_id], PBlockEKFAC):
+                out_dict[layer_id] = self.data[layer_id].solve(
+                    values,
+                    layer_collection.layers[layer_id],
+                    regul=regul,
+                    solve="default" if solve == "solve" else solve,
+                )
+            else:
+                out_dict[layer_id] = tuple(
+                    part[0]
+                    for part in self.solve_block(
+                        values, layer_id, regul=regul, solve=solve
+                    )
+                )
         return PVector(layer_collection=layer_collection, dict_repr=out_dict)
 
     def solvePFMap(self, x, regul=1e-8, solve="solve"):
+        if any(isinstance(block, PBlockEKFAC) for block in self.data.values()):
+            dense = x.to_torch()
+            shape = dense.size()
+            vectors = dense.reshape(-1, shape[-1])
+            solved = [
+                self.solvePVec(
+                    PVector(x.layer_collection, vector_repr=vector),
+                    regul=regul,
+                    solve=solve,
+                ).to_torch()
+                for vector in vectors
+            ]
+            return PFMapDense(
+                generator=self.generator,
+                data=torch.stack(solved).reshape(*shape),
+                layer_collection=x.layer_collection,
+            )
         out_dict = {}
         layer_collection = self.layer_collection.merge(x.layer_collection)
         for layer_id in layer_collection.layers:
@@ -807,9 +874,12 @@ class PMatBlocks(PMatAbstract):
         )
 
     def inv(self, regul=1e-8):
-        inverse_data = {
-            layer_id: block.inv(regul=regul) for layer_id, block in self.data.items()
-        }
+        inverse_data = {}
+        for layer_id, block in self.data.items():
+            if isinstance(block, PBlockEKFAC):
+                inverse_data[layer_id] = block.pow(-1, regul=regul)
+            else:
+                inverse_data[layer_id] = block.inv(regul=regul)
         return PMatBlocks(
             generator=self.generator,
             data=inverse_data,
@@ -866,13 +936,32 @@ class PMatBlocks(PMatAbstract):
 
     def __rmul__(self, value):
         self._check_diag_updated()
-        data = {
-            layer_id: PBlockDense(value * block.to_torch())
-            for layer_id, block in self.data.items()
-        }
+        data = {}
+        for layer_id, block in self.data.items():
+            if isinstance(block, PBlockEKFAC):
+                data[layer_id] = PBlockEKFAC(block.evecs, value * block.diag)
+            else:
+                data[layer_id] = PBlockDense(value * block.to_torch())
         return PMatBlocks(
             generator=self.generator, data=data, layer_collection=self.layer_collection
         )
+
+    def pinv(self, atol=1e-8):
+        data = {}
+        for layer_id, block in self.data.items():
+            if isinstance(block, PBlockEKFAC):
+                data[layer_id] = block.pow(-1, regul=atol, impl="lstsq")
+            else:
+                data[layer_id] = PBlockDense(
+                    torch.linalg.pinv(block.to_torch(), atol=atol)
+                )
+        return PMatBlocks(
+            generator=self.generator, data=data, layer_collection=self.layer_collection
+        )
+
+    def mapTMmap(self, pfmap, reduction="sum"):
+        self._check_diag_updated()
+        return PMatAbstract.mapTMmap(self, pfmap, reduction=reduction)
 
     def mm(self, other):
         data = {
@@ -886,7 +975,39 @@ class PMatBlocks(PMatAbstract):
         )
 
     def _check_diag_updated(self):
-        pass
+        if getattr(self, "_kfac_coefficients", False):
+            warnings.warn(
+                "It is required that you call .update_diag to obtain the true "
+                "EKFAC matrix, otherwise the representation is equivalent to KFAC",
+                UserWarning,
+            )
+
+    def update_diag(self, examples):
+        layer_ids = getattr(self, "_ekfac_layer_ids", set())
+        if not layer_ids:
+            raise AttributeError("No EKFAC blocks need updating")
+        layer_collection = LayerCollection()
+        for layer_id in layer_ids:
+            layer_collection.add_layer(layer_id, self.layer_collection.layers[layer_id])
+        evecs = {layer_id: self.data[layer_id].evecs for layer_id in layer_ids}
+        diags = self.generator.get_kfe_diag(
+            evecs, examples, layer_collection=layer_collection
+        )
+        for layer_id in layer_ids:
+            self.data[layer_id] = PBlockEKFAC(evecs[layer_id], diags[layer_id])
+            self.data[layer_id].layer = self.layer_collection.layers[layer_id]
+        self._kfac_coefficients = False
+
+    def __getstate__(self):
+        state = super().__getstate__()
+        state["_ekfac_layer_ids"] = getattr(self, "_ekfac_layer_ids", set())
+        state["_kfac_coefficients"] = getattr(self, "_kfac_coefficients", False)
+        return state
+
+    def __setstate__(self, state_dict):
+        super().__setstate__(state_dict)
+        self._ekfac_layer_ids = state_dict.get("_ekfac_layer_ids", set())
+        self._kfac_coefficients = state_dict.get("_kfac_coefficients", False)
 
 
 class PMatKFAC(PMatBlocks):
@@ -1741,228 +1862,75 @@ class PMatQuasiDiag(PMatAbstract):
         return PMatAbstract.solvePFMap(self, x, regul=regul, solve=solve, use_pi=use_pi)
 
 
-class PMatMixed(PMatAbstract):
-    def __init__(
-        self, layer_collection, generator, layer_collection_each, layer_map, sub_pmats
-    ):
-        self.generator = generator
-        self.layer_collection = layer_collection
-        self.layer_collection_each = layer_collection_each
-        self.layer_map = layer_map
-        self.sub_pmats = sub_pmats
-
-        # hardcoded :-(
-        if PMatEKFAC in self.sub_pmats.keys():
-            self.update_diag = self.sub_pmats[PMatEKFAC].update_diag
-
-    @classmethod
-    def from_mapping(
-        cls,
-        layer_collection,
-        generator,
-        default_representation,
-        map_layers_to,
-        data=None,
-        examples=None,
-        **kwargs,
-    ):
-        layer_collection_each = defaultdict(LayerCollection)
-        layer_map = dict()
-
-        for layer_id, layer in layer_collection.layers.items():
-            layer_type = layer.__class__
-            representation = default_representation
-            if layer_type in map_layers_to:
-                representation = map_layers_to[layer_type]
-            layer_collection_each[representation].add_layer(layer_id, layer)
-            layer_map[layer_id] = representation
-
-        sub_pmats = {
-            PMat_class: PMat_class(
-                layer_collection=lc,
-                generator=generator,
-                data=data,
-                examples=examples,
-                **kwargs,
-            )
-            for PMat_class, lc in layer_collection_each.items()
-        }
-
-        return cls(
-            layer_collection, generator, layer_collection_each, layer_map, sub_pmats
-        )
-
-    def norm(self, ord=None):
-        norm = math.inf if ord == -2 else 0
-        for pmat in self.sub_pmats.values():
-            if ord is None or ord == "fro":
-                norm += pmat.norm("fro") ** 2
-            elif ord == 2:
-                norm = max(norm, pmat.norm(2))
-            elif ord == -2:
-                norm = min(norm, pmat.norm(-2))
-            else:
-                raise RuntimeError(f"Order {ord} not supported.")
-        if ord is None or ord == "fro":
-            norm **= 0.5
-        return norm
-
-    def get_device(self):
-        device = None
-        for pmat in self.sub_pmats.values():
-            if device is None:
-                device = pmat.get_device()
-            elif device != pmat.get_device():
-                raise NotImplementedError("All blocks should be on the same device")
-        return device
-
-    def get_diag(self):
-        raise NotImplementedError()
-
-    def mv(self, v):
-        out_dict = dict()
-        for pmat in self.sub_pmats.values():
-            out_dict |= pmat.mv(v).to_dict()
-        return PVector(layer_collection=self.layer_collection, dict_repr=out_dict)
-
-    def solvePVec(self, x, *args, **kwargs):
-        out_dict = dict()
-        for prepr, pmat in self.sub_pmats.items():
-            if (
-                "solve" in kwargs
-                and type(kwargs["solve"]) is dict
-                and prepr in kwargs["solve"]
-            ):
-                kwargs_dispatch = kwargs | {"solve": kwargs["solve"][prepr]}
-            else:
-                kwargs_dispatch = kwargs
-            out_dict |= pmat.solvePVec(x, *args, **kwargs_dispatch).to_dict()
-        return PVector(layer_collection=self.layer_collection, dict_repr=out_dict)
-
-    def solvePFMap(self, x, *args, **kwargs):
-        out_dict = dict()
-        for prepr, pmat in self.sub_pmats.items():
-            if (
-                "solve" in kwargs
-                and type(kwargs["solve"]) is dict
-                and prepr in kwargs["solve"]
-            ):
-                kwargs_dispatch = kwargs | {"solve": kwargs["solve"][prepr]}
-            else:
-                kwargs_dispatch = kwargs
-            out_dict |= {
-                k: v
-                for k, _, v in pmat.solvePFMap(
-                    x, *args, **kwargs_dispatch
-                ).iter_by_layer()
-            }
-        return PFMapDense.from_dict(
-            layer_collection=self.layer_collection,
-            generator=self.generator,
-            data_dict=out_dict,
-        )
-
-    def trace(self):
-        return sum([pmat.trace() for pmat in self.sub_pmats.values()])
-
-    def vTMv(self, v):
-        return sum([pmat.vTMv(v) for pmat in self.sub_pmats.values()])
-
-    def mapTMmap(self, pfmap, reduction="sum"):
-        return sum(
-            [
-                pmat.mapTMmap(pfmap, reduction=reduction)
-                for pmat in self.sub_pmats.values()
-            ]
-        )
-
-    def __rmul__(self, x):
-        return PMatMixed(
-            self.layer_collection,
-            self.generator,
-            self.layer_collection_each,
-            self.layer_map,
-            {k: x * pmat for k, pmat in self.sub_pmats.items()},
-        )
-
-    def inv(self, regul=1e-8):
-        return PMatMixed(
-            self.layer_collection,
-            self.generator,
-            self.layer_collection_each,
-            self.layer_map,
-            {k: pmat.inv(regul) for k, pmat in self.sub_pmats.items()},
-        )
-
-    def pinv(self, atol=1e-8):
-        return PMatMixed(
-            layer_collection=self.layer_collection,
-            generator=self.generator,
-            layer_collection_each=self.layer_collection_each,
-            layer_map=self.layer_map,
-            sub_pmats={k: pmat.pinv(atol=atol) for k, pmat in self.sub_pmats.items()},
-        )
-
-    def __getstate__(self):
-        return {
-            "layer_collection": self.layer_collection,
-            "layer_collection_each": self.layer_collection_each,
-            "layer_map": self.layer_map,
-            "sub_pmats": self.sub_pmats,
-            "device": self.get_device(),
-        }
-
-    def __setstate__(self, state_dict):
-        self.layer_collection = state_dict["layer_collection"]
-        self.layer_collection_each = state_dict["layer_collection_each"]
-        self.layer_map = state_dict["layer_map"]
-        self.sub_pmats = state_dict["sub_pmats"]
-        self.generator = DummyGenerator(state_dict["device"])
-        if PMatEKFAC in self.sub_pmats.keys():
-            self.update_diag = self.sub_pmats[PMatEKFAC].update_diag
-
-    def to_torch(self):
-        s = self.layer_collection.numel()
-        M = None
-        for layer_id, layer in self.layer_collection.layers.items():
-            numel = layer.numel()
-            start = self.layer_collection.p_pos[layer_id]
-            block = self.sub_pmats[self.layer_map[layer_id]].get_block_torch(
-                layer_id, layer
-            )
-            if M is None:
-                M = torch.zeros((s, s), device=self.get_device(), dtype=block.dtype)
-
-            M[start : start + numel, start : start + numel].add_(block)
-        return M
-
-
-class PMatEKFACBlockDiag(PMatMixed):
+class PMatEKFACBlockDiag(PMatBlocks):
     """A mixed representation where EKFAC-table layers use EKFAC,
     and other layers use a block-diagonal matrix"""
 
     def __init__(self, layer_collection, generator, data=None, examples=None, **kwargs):
-        pmm = PMatMixed.from_mapping(
-            layer_collection,
-            generator,
-            data=data,
-            examples=examples,
-            default_representation=PMatBlockDiag,
-            map_layers_to={
-                LinearLayer: PMatEKFAC,
-                Conv1dLayer: PMatEKFAC,
-                Conv2dLayer: PMatEKFAC,
-                EmbeddingLayer: PMatEKFAC,
-            },
-            **kwargs,
+        self._check_data_examples(data, examples)
+        ekfac_layer_ids = {
+            layer_id
+            for layer_id, layer in layer_collection.layers.items()
+            if type(layer) in (LinearLayer, Conv1dLayer, Conv2dLayer, EmbeddingLayer)
+        }
+        ekfac_layers = LayerCollection(
+            OrderedDict(
+                (key, layer)
+                for key, layer in layer_collection.layers.items()
+                if key in ekfac_layer_ids
+            )
         )
+        dense_layer_ids = set(layer_collection.layers) - ekfac_layer_ids
+        dense_layers = LayerCollection(
+            OrderedDict(
+                (key, layer)
+                for key, layer in layer_collection.layers.items()
+                if key in dense_layer_ids
+            )
+        )
+
+        blocks = {}
+        self._kfac_coefficients = False
+        if ekfac_layer_ids:
+            if data is None:
+                ekfac_data = None
+            elif isinstance(data, tuple) and len(data) == 2:
+                ekfac_data = tuple(
+                    {layer_id: part[layer_id] for layer_id in ekfac_layer_ids}
+                    for part in data
+                )
+            else:
+                ekfac_data = {layer_id: data[layer_id] for layer_id in ekfac_layer_ids}
+            ekfac = PMatEKFAC(
+                layer_collection=ekfac_layers,
+                generator=generator,
+                data=ekfac_data,
+                examples=examples,
+                **kwargs,
+            )
+            blocks.update(ekfac.data)
+            self._kfac_coefficients = ekfac._kfac_coefficients
+
+        if dense_layer_ids:
+            if data is None:
+                dense_data = generator.get_covariance_layer_blocks(
+                    examples, layer_collection=dense_layers
+                )
+            else:
+                dense_data = {layer_id: data[layer_id] for layer_id in dense_layer_ids}
+            blocks.update(
+                {
+                    layer_id: block if isinstance(block, PBlock) else PBlockDense(block)
+                    for layer_id, block in dense_data.items()
+                }
+            )
+
         super().__init__(
-            layer_collection,
-            generator,
-            pmm.layer_collection_each,
-            pmm.layer_map,
-            pmm.sub_pmats,
+            layer_collection=layer_collection,
+            generator=generator,
+            data=blocks,
         )
+        self._ekfac_layer_ids = ekfac_layer_ids
 
 
 class PMatEye(PMatAbstract):
