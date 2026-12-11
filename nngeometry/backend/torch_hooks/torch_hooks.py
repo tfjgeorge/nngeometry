@@ -168,27 +168,6 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
         return diag_m
 
-    def get_covariance_quasidiag(self, examples, layer_collection):
-        return self.get_covariance_blocks(
-            examples,
-            layer_collection,
-            {layer_id: "quasidiag" for layer_id in layer_collection.layers},
-        )
-
-    def get_covariance_layer_blocks(self, examples, layer_collection):
-        return self.get_covariance_blocks(
-            examples,
-            layer_collection,
-            {layer_id: "dense" for layer_id in layer_collection.layers},
-        )
-
-    def get_kfac_blocks(self, examples, layer_collection, strategy="kfac"):
-        return self.get_covariance_blocks(
-            examples,
-            layer_collection,
-            {layer_id: "kfac" for layer_id in layer_collection.layers},
-            strategy=strategy,
-        )
 
     @instance_buffer_handles
     def get_covariance_blocks(
