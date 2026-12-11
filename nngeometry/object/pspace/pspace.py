@@ -501,204 +501,6 @@ class PMatDiag(PMatAbstract):
 
 
 class PMatBlockDiag(PMatAbstract):
-    def __init__(self, layer_collection, generator, data=None, examples=None, **kwargs):
-        self._check_data_examples(data, examples)
-
-        self.layer_collection = layer_collection
-        self.generator = generator
-        if data is not None:
-            self.data = data
-        else:
-            self.data = generator.get_covariance_layer_blocks(
-                examples, layer_collection=layer_collection
-            )
-
-    def trace(self):
-        # TODO test
-        return sum([torch.trace(b) for b in self.data.values()])
-
-    def get_device(self):
-        return next(iter(self.data.values())).device
-
-    def get_block_torch(self, layer_id, layer):
-        return self.data[layer_id]
-
-    def to_torch(self):
-        s = self.layer_collection.numel()
-        M = torch.zeros((s, s), device=self.get_device())
-        for layer_id, layer in self.layer_collection.layers.items():
-            start = self.layer_collection.p_pos[layer_id]
-            numel = layer.numel()
-            M[start : start + numel, start : start + numel].add_(
-                self.get_block_torch(layer_id, layer)
-            )
-        return M
-
-    def get_diag(self):
-        diag = []
-        for layer_id in self.layer_collection.layers.keys():
-            b = self.data[layer_id]
-            diag.append(torch.diag(b))
-        return torch.cat(diag)
-
-    def mv(self, vs):
-        vs_dict = vs.to_dict()
-        out_dict = dict()
-        lc_merged = self.layer_collection.merge(vs.layer_collection)
-        for layer_id, layer in lc_merged.layers.items():
-            v = vs_dict[layer_id][0].view(-1)
-            if layer.has_bias():
-                v = torch.cat([v, vs_dict[layer_id][1].view(-1)])
-            mv = torch.mv(self.data[layer_id], v)
-            mv_tuple = (mv[: layer.weight.numel()].view(*layer.weight.size),)
-            if layer.has_bias():
-                mv_tuple = (
-                    mv_tuple[0],
-                    mv[layer.weight.numel() :].view(*layer.bias.size),
-                )
-            out_dict[layer_id] = mv_tuple
-        return PVector(layer_collection=lc_merged, dict_repr=out_dict)
-
-    def solve_block(self, d, layer_id, regul, solve):
-        if callable(solve):
-            solve_fn = solve
-        elif solve not in ["solve", "default"]:
-            raise NotImplementedError
-        else:
-            solve_fn = torch.linalg.solve
-
-        layer = self.layer_collection.layers[layer_id]
-        v = d[0].view(-1, layer.weight.numel())
-        if layer.has_bias():
-            v = torch.cat([v, d[1].view(-1, layer.bias.numel())], dim=1)
-        block = self.data[layer_id]
-
-        inv_v = solve_fn(
-            block
-            + regul
-            * torch.eye(block.size(0), device=self.get_device(), dtype=block.dtype),
-            v.t(),
-        ).t()
-        inv_v_tuple = (inv_v[:, : layer.weight.numel()].view(-1, *layer.weight.size),)
-        if layer.has_bias():
-            inv_v_tuple = (
-                inv_v_tuple[0],
-                inv_v[:, layer.weight.numel() :].view(-1, *layer.bias.size),
-            )
-
-        return inv_v_tuple
-
-    def solvePVec(self, x, regul=1e-8, solve="solve"):
-        out_dict = dict()
-        lc_merged = self.layer_collection.merge(x.layer_collection)
-        for layer_id in lc_merged.layers.keys():
-            d = x.to_torch_layer(layer_id)
-            out_dict[layer_id] = tuple(
-                p[0] for p in self.solve_block(d, layer_id, regul=regul, solve=solve)
-            )
-        return PVector(layer_collection=lc_merged, dict_repr=out_dict)
-
-    def solvePFMap(self, x, regul=1e-8, solve="solve"):
-        out_dict = dict()
-        lc_merged = self.layer_collection.merge(x.layer_collection)
-        for layer_id in lc_merged.layers.keys():
-            d = x.to_torch_layer(layer_id)
-            so, sb, *_ = d[0].size()  # out x minibatch x rest
-            out_dict[layer_id] = tuple(
-                p.view(so, sb, -1)
-                for p in self.solve_block(d, layer_id, regul=regul, solve=solve)
-            )
-        return PFMapDense.from_dict(
-            layer_collection=lc_merged, generator=self.generator, data_dict=out_dict
-        )
-
-    def inv(self, regul=1e-8):
-        inv_data = dict()
-        for layer_id, layer in self.layer_collection.layers.items():
-            b = self.data[layer_id]
-            inv_b = torch.linalg.inv(
-                b + regul * torch.eye(b.size(0), device=self.get_device())
-            )
-            inv_data[layer_id] = inv_b
-        return PMatBlockDiag(
-            generator=self.generator,
-            data=inv_data,
-            layer_collection=self.layer_collection,
-        )
-
-    def norm(self, ord=None):  # noqa: A002
-        norm = math.inf if ord == -2 else 0
-        for block in self.data.values():
-            norm_block = torch.linalg.norm(block, ord=ord)
-            if ord is None or ord == "fro":
-                norm += norm_block**2
-            elif ord == 2:
-                norm = max(norm, norm_block)
-            elif ord == -2:
-                norm = min(norm, norm_block)
-            else:
-                raise RuntimeError(f"Order {ord} not supported.")
-        if ord is None or ord == "fro":
-            norm **= 0.5
-        return norm
-
-    def vTMv(self, vector):
-        # TODO test
-        vector_dict = vector.to_dict()
-        norm2 = 0
-        lc_merged = self.layer_collection.merge(vector.layer_collection)
-        for layer_id, layer in lc_merged.layers.items():
-            v = vector_dict[layer_id][0].view(-1)
-            if len(vector_dict[layer_id]) > 1:
-                v = torch.cat([v, vector_dict[layer_id][1].view(-1)])
-            norm2 += torch.dot(torch.mv(self.data[layer_id], v), v)
-        return norm2
-
-    def __add__(self, other):
-        sum_data = {l_id: d + other.data[l_id] for l_id, d in self.data.items()}
-        return PMatBlockDiag(
-            generator=self.generator,
-            data=sum_data,
-            layer_collection=self.layer_collection,
-        )
-
-    def __sub__(self, other):
-        sum_data = {l_id: d - other.data[l_id] for l_id, d in self.data.items()}
-        return PMatBlockDiag(
-            generator=self.generator,
-            data=sum_data,
-            layer_collection=self.layer_collection,
-        )
-
-    def __rmul__(self, x):
-        sum_data = {l_id: x * d for l_id, d in self.data.items()}
-        return PMatBlockDiag(
-            generator=self.generator,
-            data=sum_data,
-            layer_collection=self.layer_collection,
-        )
-
-    def mm(self, other):
-        """
-        Matrix-matrix product where `other` is another
-        instance of PMatBlockDiag
-
-        :param other: Other FIM matrix
-        :type other: :class:`nngeometry.object.PMatBlockDiag`
-
-        :return: The matrix-matrix product
-        :rtype: :class:`nngeometry.object.PMatBlockDiag`
-        """
-        prod = dict()
-        for layer_id, block in self.data.items():
-            block_other = other.data[layer_id]
-            prod[layer_id] = torch.mm(block, block_other)
-        return PMatBlockDiag(
-            generator=self.generator, data=prod, layer_collection=self.layer_collection
-        )
-
-
-class PMatBlocks(PMatAbstract):
     """Block-diagonal matrix represented by one :class:`PBlock` per layer."""
 
     def __init__(self, layer_collection, generator, data=None, examples=None, **kwargs):
@@ -880,7 +682,7 @@ class PMatBlocks(PMatAbstract):
                 inverse_data[layer_id] = block.pow(-1, regul=regul)
             else:
                 inverse_data[layer_id] = block.inv(regul=regul)
-        return PMatBlocks(
+        return PMatBlockDiag(
             generator=self.generator,
             data=inverse_data,
             layer_collection=self.layer_collection,
@@ -921,7 +723,7 @@ class PMatBlocks(PMatAbstract):
             layer_id: PBlockDense(block.to_torch() + other.data[layer_id].to_torch())
             for layer_id, block in self.data.items()
         }
-        return PMatBlocks(
+        return PMatBlockDiag(
             generator=self.generator, data=data, layer_collection=self.layer_collection
         )
 
@@ -930,7 +732,7 @@ class PMatBlocks(PMatAbstract):
             layer_id: PBlockDense(block.to_torch() - other.data[layer_id].to_torch())
             for layer_id, block in self.data.items()
         }
-        return PMatBlocks(
+        return PMatBlockDiag(
             generator=self.generator, data=data, layer_collection=self.layer_collection
         )
 
@@ -942,7 +744,7 @@ class PMatBlocks(PMatAbstract):
                 data[layer_id] = PBlockEKFAC(block.evecs, value * block.diag)
             else:
                 data[layer_id] = PBlockDense(value * block.to_torch())
-        return PMatBlocks(
+        return PMatBlockDiag(
             generator=self.generator, data=data, layer_collection=self.layer_collection
         )
 
@@ -955,7 +757,7 @@ class PMatBlocks(PMatAbstract):
                 data[layer_id] = PBlockDense(
                     torch.linalg.pinv(block.to_torch(), atol=atol)
                 )
-        return PMatBlocks(
+        return PMatBlockDiag(
             generator=self.generator, data=data, layer_collection=self.layer_collection
         )
 
@@ -970,7 +772,7 @@ class PMatBlocks(PMatAbstract):
             )
             for layer_id, block in self.data.items()
         }
-        return PMatBlocks(
+        return PMatBlockDiag(
             generator=self.generator, data=data, layer_collection=self.layer_collection
         )
 
@@ -1010,7 +812,7 @@ class PMatBlocks(PMatAbstract):
         self._kfac_coefficients = state_dict.get("_kfac_coefficients", False)
 
 
-class PMatKFAC(PMatBlocks):
+class PMatKFAC(PMatBlockDiag):
     """
     KFAC representation from
 
@@ -1170,7 +972,7 @@ class PMatKFAC(PMatBlocks):
         )
 
 
-class PMatEKFAC(PMatBlocks):
+class PMatEKFAC(PMatBlockDiag):
     """
     EKFAC representation from
 
@@ -1862,7 +1664,7 @@ class PMatQuasiDiag(PMatAbstract):
         return PMatAbstract.solvePFMap(self, x, regul=regul, solve=solve, use_pi=use_pi)
 
 
-class PMatEKFACBlockDiag(PMatBlocks):
+class PMatEKFACBlockDiag(PMatBlockDiag):
     """A mixed representation where EKFAC-table layers use EKFAC,
     and other layers use a block-diagonal matrix"""
 

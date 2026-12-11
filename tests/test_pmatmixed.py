@@ -4,7 +4,7 @@ from tasks import device, get_conv_bn_task
 from nngeometry.layercollection import Conv2dLayer, LayerCollection, LinearLayer
 from nngeometry.metrics import FIM
 from nngeometry.object.map import PFMapDense, random_pfmap
-from nngeometry.object.pspace import PMatBlocks, PMatEKFACBlockDiag
+from nngeometry.object.pspace import PMatBlockDiag, PMatEKFACBlockDiag
 from nngeometry.object.pspace.pblocks import PBlockDense, PBlockEKFAC
 from nngeometry.object.vector import random_pvector
 
@@ -17,7 +17,7 @@ def test_pmatmixed_ekfac():
             pmat_mixed = FIM(
                 model=model, loader=loader, representation=PMatEKFACBlockDiag
             )
-            assert isinstance(pmat_mixed, PMatBlocks)
+            assert isinstance(pmat_mixed, PMatBlockDiag)
             assert any(
                 isinstance(block, PBlockEKFAC) for block in pmat_mixed.data.values()
             )

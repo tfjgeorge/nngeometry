@@ -1,6 +1,5 @@
 from .pspace import (
     PMatBlockDiag,
-    PMatBlocks,
     PMatDense,
     PMatDiag,
     PMatEKFAC,
@@ -14,7 +13,6 @@ from .pspace import (
 
 __all__ = [
     "PMatBlockDiag",
-    "PMatBlocks",
     "PMatDense",
     "PMatDiag",
     "PMatEKFAC",

@@ -12,7 +12,7 @@ from utils import check_ratio
 
 from nngeometry.backend import TorchHooksJacobianBackend
 from nngeometry.object.map import PFMapDense
-from nngeometry.object.pspace import PMatBlockDiag, PMatBlocks, PMatEKFAC, PMatKFAC
+from nngeometry.object.pspace import PMatBlockDiag, PMatEKFAC, PMatKFAC
 from nngeometry.object.pspace.pblocks import PBlockEKFAC
 from nngeometry.object.vector import random_pvector
 
@@ -64,7 +64,7 @@ def test_ekfac_uses_block_representation():
     loader, lc, _, model, function = get_linear_3d_task()
     generator = TorchHooksJacobianBackend(model=model, function=function)
     matrix = PMatEKFAC(generator=generator, examples=loader, layer_collection=lc)
-    assert isinstance(matrix, PMatBlocks)
+    assert isinstance(matrix, PMatBlockDiag)
     assert all(isinstance(block, PBlockEKFAC) for block in matrix.data.values())
     for layer_id, layer in lc.layers.items():
         torch.testing.assert_close(
@@ -106,7 +106,7 @@ def test_pspace_ekfac_vs_direct():
         generator = TorchHooksJacobianBackend(model=model, function=function)
 
         M_ekfac = PMatEKFAC(generator=generator, examples=loader, layer_collection=lc)
-        assert isinstance(M_ekfac, PMatBlocks)
+        assert isinstance(M_ekfac, PMatBlockDiag)
         assert all(isinstance(block, PBlockEKFAC) for block in M_ekfac.data.values())
         v = random_pvector(lc, device=device, dtype=torch.double)
 
