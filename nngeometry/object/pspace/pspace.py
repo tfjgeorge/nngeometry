@@ -668,45 +668,20 @@ class PMatBlockDiag(PMatAbstract):
             out_dict[layer_id] = self.data[layer_id].mv(values, layer)
         return PVector(layer_collection=layer_collection, dict_repr=out_dict)
 
-    def solve_block(self, d, layer_id, regul, solve):
+    def solve_block(self, d, layer_id, regul, solve, **kwargs):
         layer = self.layer_collection.layers[layer_id]
         block = self.data[layer_id]
-        if isinstance(block, PBlockEKFAC):
-            return block.solve(d, layer, regul=regul, solve=solve)
-        if isinstance(block, PBlockQuasiDiag):
-            return block.solve(d, layer, regul=regul, solve=solve)
+        solve = "default" if solve == "solve" else solve
+        return block.solve(d, regul=regul, solve=solve, layer=layer, **kwargs)
 
-        values = d[0].view(-1, layer.weight.numel())
-        if layer.has_bias():
-            values = torch.cat([values, d[1].view(-1, layer.bias.numel())], dim=1)
-        solution = block.solve(values.t(), regul=regul, solve=solve).t()
-        result = (solution[:, : layer.weight.numel()].view(-1, *layer.weight.size),)
-        if layer.has_bias():
-            result = (
-                result[0],
-                solution[:, layer.weight.numel() :].view(-1, *layer.bias.size),
-            )
-        return result
-
-    def solvePVec(self, x, regul=1e-8, solve="solve"):
+    def solvePVec(self, x, regul=1e-8, solve="solve", **kwargs):
         out_dict = {}
         layer_collection = self.layer_collection.merge(x.layer_collection)
         for layer_id in layer_collection.layers:
             values = x.to_torch_layer(layer_id)
-            if isinstance(self.data[layer_id], (PBlockEKFAC, PBlockQuasiDiag)):
-                out_dict[layer_id] = self.data[layer_id].solve(
-                    values,
-                    layer_collection.layers[layer_id],
-                    regul=regul,
-                    solve="default" if solve == "solve" else solve,
-                )
-            else:
-                out_dict[layer_id] = tuple(
-                    part[0]
-                    for part in self.solve_block(
-                        values, layer_id, regul=regul, solve=solve
-                    )
-                )
+            out_dict[layer_id] = self.solve_block(
+                values, layer_id, regul=regul, solve=solve, **kwargs
+            )
         return PVector(layer_collection=layer_collection, dict_repr=out_dict)
 
     def solvePFMap(self, x, regul=1e-8, solve="solve"):
@@ -974,37 +949,7 @@ class PMatKFAC(PMatBlockDiag):
     def solvePVec(self, x, regul=1e-8, solve="default", use_pi=True):
         if solve != "default":
             raise NotImplementedError
-
-        vs_dict = x.to_dict()
-        out_dict = dict()
-        for layer_id, layer in self.layer_collection.layers.items():
-            a, g = self.data[layer_id]
-            if layer.transposed:
-                a, g = g, a
-            if use_pi:
-                pi = (torch.trace(a) / torch.trace(g) * g.size(0) / a.size(0)) ** 0.5
-            else:
-                pi = 1
-            a_reg = a + regul**0.5 * pi * torch.eye(a.size(0), device=self.get_device())
-            g_reg = g + regul**0.5 / pi * torch.eye(g.size(0), device=self.get_device())
-
-            vw = vs_dict[layer_id][0]
-            sw = vw.size()
-            v = vw.view(sw[0], -1)
-            if layer.has_bias():
-                v = torch.cat([v, vs_dict[layer_id][1].unsqueeze(1)], dim=1)
-            solve_g, _, _, _ = torch.linalg.lstsq(g_reg, v)
-            solve_a, _, _, _ = torch.linalg.lstsq(a_reg, solve_g.t())
-            solve_a = solve_a.t()
-            if layer.has_bias():
-                solve_tuple = (
-                    solve_a[:, :-1].contiguous().view(*sw),
-                    solve_a[:, -1].contiguous(),
-                )
-            else:
-                solve_tuple = (solve_a.view(*sw),)
-            out_dict[layer_id] = solve_tuple
-        return PVector(layer_collection=x.layer_collection, dict_repr=out_dict)
+        return super().solvePVec(x, regul=regul, solve=solve, use_pi=use_pi)
 
     def solvePFMap(self, x, regul=1e-8, solve="default", use_pi=True):
         return PMatAbstract.solvePFMap(self, x, regul=regul, solve=solve, use_pi=use_pi)

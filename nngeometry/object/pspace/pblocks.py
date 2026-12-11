@@ -94,7 +94,7 @@ class PBlockDense(PBlock):
             output += (result[weight_size:].view(*layer.bias.size),)
         return output
 
-    def solve(self, vector, regul=1e-8, solve="solve"):
+    def solve(self, vector, regul=1e-8, solve="solve", layer=None):
         if callable(solve):
             solve_fn = solve
         elif solve in ("solve", "default"):
@@ -104,6 +104,28 @@ class PBlockDense(PBlock):
         regularized = self.data + regul * torch.eye(
             self.data.size(0), device=self.data.device, dtype=self.data.dtype
         )
+        if layer is not None:
+            weight = vector[0]
+            weight_shape = layer.weight.size
+            leading_shape = weight.shape[: -len(weight_shape)]
+            values = weight.reshape(-1, layer.weight.numel())
+            if layer.has_bias():
+                bias = vector[1]
+                values = torch.cat(
+                    [values, bias.reshape(-1, layer.bias.numel())], dim=1
+                )
+            solution = solve_fn(regularized, values.t()).t()
+            weight_solution = solution[:, : layer.weight.numel()].reshape(
+                *leading_shape, *weight_shape
+            )
+            result = (weight_solution,)
+            if layer.has_bias():
+                result += (
+                    solution[:, layer.weight.numel() :].reshape(
+                        *leading_shape, *layer.bias.size
+                    ),
+                )
+            return result
         return solve_fn(regularized, vector)
 
     def inv(self, regul=1e-8):
@@ -216,6 +238,67 @@ class PBlockKFAC(PBlock):
         if layer.has_bias():
             return result[:, :-1].contiguous().view(*shape), result[:, -1].contiguous()
         return (result.view(*shape),)
+
+    def solve(self, vector, layer, regul=1e-8, solve="default", use_pi=True):
+        if solve not in ("default", "solve"):
+            raise NotImplementedError
+
+        a, g = (self.g, self.a) if layer.transposed else (self.a, self.g)
+        if use_pi:
+            pi = (torch.trace(a) / torch.trace(g) * g.size(0) / a.size(0)) ** 0.5
+        else:
+            pi = 1
+        a_reg = a + regul**0.5 * pi * torch.eye(
+            a.size(0), device=a.device, dtype=a.dtype
+        )
+        g_reg = g + regul**0.5 / pi * torch.eye(
+            g.size(0), device=g.device, dtype=g.dtype
+        )
+
+        weight = vector[0]
+        shape = weight.size()
+        weight_shape = layer.weight.size
+        if weight.dim() > len(weight_shape):
+            leading_shape = shape[: -len(weight_shape)]
+            flattened_weight = weight.reshape(-1, *weight_shape)
+            flattened_bias = (
+                vector[1].reshape(-1, *layer.bias.size)
+                if layer.has_bias()
+                else None
+            )
+            solutions = [
+                self.solve(
+                    (weight_part,)
+                    if flattened_bias is None
+                    else (weight_part, flattened_bias[index]),
+                    layer,
+                    regul=regul,
+                    solve=solve,
+                    use_pi=use_pi,
+                )
+                for index, weight_part in enumerate(flattened_weight)
+            ]
+            return tuple(
+                torch.stack([solution[index] for solution in solutions]).reshape(
+                    *leading_shape, *solutions[0][index].shape
+                )
+                for index in range(len(solutions[0]))
+            )
+
+        values = weight.reshape(layer.weight.size(0), -1)
+        if layer.has_bias():
+            values = torch.cat([values, vector[1].unsqueeze(1)], dim=1)
+        solve_g, _, _, _ = torch.linalg.lstsq(g_reg, values)
+        solution, _, _, _ = torch.linalg.lstsq(a_reg, solve_g.t())
+        solution = solution.t()
+        weight_solution = solution[:, :-1] if layer.has_bias() else solution
+        weight_solution = weight_solution.contiguous().reshape(*weight_shape)
+        if layer.has_bias():
+            return (
+                weight_solution,
+                solution[:, -1].contiguous(),
+            )
+        return (weight_solution,)
 
     def vTMv(self, vector, layer):
         weight = vector[0]
