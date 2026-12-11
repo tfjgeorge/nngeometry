@@ -13,6 +13,7 @@ from utils import check_ratio
 from nngeometry.backend import TorchHooksJacobianBackend
 from nngeometry.object.map import PFMapDense
 from nngeometry.object.pspace import PMatBlockDiag, PMatEKFAC, PMatKFAC
+from nngeometry.object.pspace.pblocks import PBlockEKFAC
 from nngeometry.object.vector import random_pvector
 
 
@@ -59,6 +60,21 @@ def test_pspace_ekfac_vs_kfac():
         )
 
 
+def test_ekfac_block_power_modes():
+    evecs = (torch.eye(2), torch.eye(2))
+    diag = torch.tensor([[0.0, 0.5], [1.0, 2.0]])
+    block = PBlockEKFAC(evecs, diag)
+
+    default = block.pow(2, regul=0.1)
+    torch.testing.assert_close(default.diag, (diag + 0.1) ** 2)
+
+    lstsq = block.pow(-1, regul=0.5, impl="lstsq")
+    torch.testing.assert_close(lstsq.diag, torch.where(diag <= 0.5, 0, diag**-1))
+
+    with pytest.raises(NotImplementedError):
+        block.pow(2, impl="unsupported")
+
+
 @pytest.mark.filterwarnings("ignore:It is required")
 def test_pspace_ekfac_vs_direct():
     """
@@ -77,6 +93,8 @@ def test_pspace_ekfac_vs_direct():
         generator = TorchHooksJacobianBackend(model=model, function=function)
 
         M_ekfac = PMatEKFAC(generator=generator, examples=loader, layer_collection=lc)
+        assert isinstance(M_ekfac, PMatBlockDiag)
+        assert all(isinstance(block, PBlockEKFAC) for block in M_ekfac.data.values())
         v = random_pvector(lc, device=device, dtype=torch.double)
 
         # the second time we will have called update_diag

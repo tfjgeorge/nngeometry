@@ -1,0 +1,1433 @@
+import math
+import warnings
+from abc import ABC, abstractmethod
+from collections import defaultdict
+
+import torch
+
+from nngeometry.backend import DummyGenerator
+from nngeometry.layercollection import (
+    Conv1dLayer,
+    Conv2dLayer,
+    EmbeddingLayer,
+    LayerCollection,
+    LinearLayer,
+)
+from nngeometry.object.map import PFMap, PFMapAdjoint, PFMapDense
+from nngeometry.object.pspace.pblocks import (
+    PBlock,
+    PBlockDense,
+    PBlockEKFAC,
+    PBlockKFAC,
+    PBlockQuasiDiag,
+)
+from nngeometry.object.vector import PVector
+from nngeometry.solve import cg
+
+
+class PMatAbstract(ABC):
+    """
+    A :math:`d \\times d` matrix in parameter space. This abstract class
+    defines common methods used in concrete representations.
+
+    :param generator: The generator
+    :type generator: :class:`nngeometry.generator.jacobian.Jacobian`
+    :param data: if None, it requires examples to be different from None, and
+        it uses the generator to populate the matrix data
+    :param examples: if data is None, it uses these examples to populate the
+        matrix using the generator. `examples` is either a Dataloader, or a
+        single mini-batch of (inputs, targets) from a Dataloader
+
+    Note:
+        Either `data` or `examples` has to be different from None, and both
+        cannot be not None at the same time.
+    """
+
+    @abstractmethod
+    def __init__(self, layer_collection, generator, data=None, examples=None, **kwargs):
+        raise NotImplementedError
+
+    @abstractmethod
+    def to_torch(self):
+        raise NotImplementedError
+
+    @abstractmethod
+    def trace(self):
+        raise NotImplementedError
+
+    def frobenius_norm(self):
+        warnings.warn(
+            """Use norm(ord="fro") instead""", DeprecationWarning, stacklevel=2
+        )
+        return self.norm(ord="fro")
+
+    @abstractmethod
+    def norm(self, ord=None):  # noqa: A002
+        raise NotImplementedError
+
+    @abstractmethod
+    def mv(self, v):
+        raise NotImplementedError
+
+    def mmap(self, pfmap):
+        """
+        Performs multiplication between PMat and PFMap
+
+        :param pfmap: the PFMap to multiply
+        :type pfmap: :class:`.object.map.PFMap`
+        """
+        J_dense = pfmap.to_torch()
+        sJ = J_dense.size()
+        J_dense = J_dense.view(sJ[0] * sJ[1], sJ[2])
+
+        mvs = []
+        for i in range(J_dense.size(0)):
+            v = PVector(
+                layer_collection=pfmap.layer_collection,
+                vector_repr=J_dense[i, :],
+            )
+            mvs.append(self.mv(v).to_torch())
+        return PFMapDense(
+            generator=self.generator,
+            data=torch.stack(mvs).view(*sJ),
+            layer_collection=pfmap.layer_collection,
+        )
+
+    def __matmul__(self, other):
+        if isinstance(other, PVector):
+            return self.mv(other)
+        elif isinstance(other, PFMapAdjoint):
+            return self.mmap(other.adjoint()).adjoint()
+        else:
+            return NotImplemented
+
+    @abstractmethod
+    def get_device(self):
+        raise NotImplementedError
+
+    @abstractmethod
+    def vTMv(self, v):
+        """
+        Computes the quadratic form defined by M in v,
+        namely the product :math:`v^\\top M v`
+
+        :param v: vector :math:`v`
+        :type v: :class:`.object.vector.PVector`
+        """
+        raise NotImplementedError
+
+    def mapTMmap(self, pfmap, reduction="sum"):
+        """
+        Performs batched vTMv for each PVector v in a PFMap
+
+        :param pfmap: the PFMap to multiply
+        :type pfmap: :class:`.object.map.PFMap`
+        :param reduction: one of ["sum", "diag"]
+        :type reduction: str
+        """
+        sJ = pfmap.size()
+        J_dense = pfmap.to_torch().view(sJ[0] * sJ[1], sJ[2])
+
+        norm2 = []
+        for i in range(J_dense.size(0)):
+            v = PVector(
+                layer_collection=pfmap.layer_collection,
+                vector_repr=J_dense[i, :],
+            )
+            norm2.append(self.vTMv(v))
+        norm2 = torch.stack(norm2).view(*sJ[:-1])
+        if reduction == "sum":
+            return norm2.sum(dim=0)
+        elif reduction == "diag":
+            return norm2
+        else:
+            raise NotImplementedError
+
+    @abstractmethod
+    def solvePVec(self, x, regul, solve, **kwargs):
+        raise NotImplementedError
+
+    def solvePFMap(self, x, regul, solve, **kwargs):
+        J_dense = x.to_torch()
+        sJ = J_dense.size()
+        J_dense = J_dense.view(sJ[0] * sJ[1], sJ[2])
+
+        vs_solve = []
+        for i in range(J_dense.size(0)):
+            v = PVector(
+                layer_collection=x.layer_collection,
+                vector_repr=J_dense[i, :],
+            )
+            v_solve = self.solvePVec(v, regul=regul, solve=solve, **kwargs)
+            vs_solve.append(v_solve.to_torch())
+        return PFMapDense(
+            generator=self.generator,
+            data=torch.stack(vs_solve).view(*sJ),
+            layer_collection=x.layer_collection,
+        )
+
+    def solve(self, x, regul, solve="default", **kwargs):
+        """
+        Solves Fx = b in x
+
+        :param regul: regularization, depending of the type of solve (e.g. Tikhonov damping,
+            or high-pass filter)
+        :type regul: float
+        :param b: b
+        :type b: PVector or PFMap
+        :param solve: solve implementation, this is dependent on the PMat representation
+        """
+        if isinstance(x, PVector):
+            return self.solvePVec(x, regul=regul, solve=solve, **kwargs)
+        elif isinstance(x, PFMap):
+            return self.solvePFMap(x, regul=regul, solve=solve, **kwargs)
+        else:
+            raise NotImplementedError("`x` should be an instance of PVector or PFMap")
+
+    @abstractmethod
+    def get_diag(self):
+        """
+        Computes and returns the diagonal elements of this matrix.
+
+        :return: a PyTorch Tensor
+        """
+        raise NotImplementedError
+
+    def inverse(self, regul=1e-8, **kwargs):
+        if hasattr(self, "inv"):
+            warnings.warn("""Use inv() instead""", DeprecationWarning, stacklevel=2)
+            return self.inv(regul, **kwargs)
+        else:
+            raise NotImplementedError
+
+    def size(self, dim=None):
+        """
+        Size of the matrix as a tuple, regardless of the actual size in memory.
+
+        :param dim: dimension
+        :type dim: int or None
+
+        >>> M.size()
+        (1254, 1254)
+        >>> M.size(0)
+        1254
+        """
+        # TODO: test
+        s = self.layer_collection.numel()
+        if dim == 0 or dim == 1:
+            return s
+        elif dim is None:
+            return (s, s)
+        else:
+            raise IndexError
+
+    def _check_data_examples(self, data, examples):
+        """
+        Either data or examples has to be not None in order
+        to populate the matrix. If both are not None, then
+        it is ambiguous, then the following test will fail
+        """
+        assert (data is not None) ^ (examples is not None)
+
+    def __getstate__(self):
+        return {
+            "layer_collection": self.layer_collection,
+            "data": self.data,
+            "device": self.get_device(),
+        }
+
+    def __setstate__(self, state_dict):
+        self.data = state_dict["data"]
+        self.layer_collection = state_dict["layer_collection"]
+        self.generator = DummyGenerator(state_dict["device"])
+
+
+class PMatDense(PMatAbstract):
+    def __init__(self, layer_collection, generator, data=None, examples=None, **kwargs):
+        self._check_data_examples(data, examples)
+
+        self.layer_collection = layer_collection
+        self.generator = generator
+        if data is not None:
+            self.data = data
+        else:
+            self.data = generator.get_covariance_matrix(
+                examples, layer_collection=layer_collection
+            )
+
+    def compute_eigendecomposition(self, impl="eigh"):
+        if impl == "eigh":
+            self.evals, self.evecs = torch.linalg.eigh(self.data)
+        elif impl == "svd":
+            _, self.evals, self.evecs = torch.svd(self.data, some=False)
+        else:
+            raise NotImplementedError
+
+    def solvePVec(self, x, regul=1e-8, solve="solve"):
+        """
+        solves v = Ax in x
+        """
+        # TODO: test
+        if solve in ["default", "solve"]:
+            # TODO: reuse LU decomposition once it is computed
+            inv_v = self._solve_cached(x.to_torch().view(1, -1), regul=regul)
+            return PVector(x.layer_collection, vector_repr=inv_v[0, :])
+        elif solve == "eigendecomposition":
+            v_eigenbasis = self.project_to_diag(x)
+            inv_v_eigenbasis = v_eigenbasis / (self.evals + regul)
+            return self.project_from_diag(inv_v_eigenbasis)
+        else:
+            raise NotImplementedError
+
+    def solvePFMap(self, x, regul=1e-8, solve="solve"):
+        """
+        solves J = AX in X
+        """
+        if solve in ["default", "solve"]:
+            J_torch = x.to_torch()
+            sJ = J_torch.size()
+            inv_v = self._solve_cached(J_torch.view(-1, sJ[-1]), regul=regul)
+            return PFMapDense(
+                generator=self.generator,
+                data=inv_v.reshape(*sJ),
+                layer_collection=self.layer_collection,
+            )
+        else:
+            raise NotImplementedError
+
+    def _solve_cached(self, x, regul):
+        try:  # check for cache
+            assert self._ldl_regul == regul
+            LD, pivots = self._ldl_factors
+        except (
+            AttributeError,
+            AssertionError,
+        ):  # ldl decomposition is not currently cached for regul value
+            LD, pivots = torch.linalg.ldl_factor(
+                self.data + regul * torch.eye(self.size(0), device=self.get_device()),
+            )
+            self._ldl_regul = regul
+            self._ldl_factors = (LD, pivots)
+        return torch.linalg.ldl_solve(LD, pivots, x.t()).t()
+
+    def inv(self, regul=1e-8):
+        inv_tensor = torch.linalg.inv(
+            self.data + regul * torch.eye(self.size(0), device=self.get_device())
+        )
+        return PMatDense(
+            generator=self.generator,
+            data=inv_tensor,
+            layer_collection=self.layer_collection,
+        )
+
+    def get_device(self):
+        return self.data.device
+
+    def mv(self, v):
+        v_flat = torch.mv(self.data, v.to_torch())
+        return PVector(v.layer_collection, vector_repr=v_flat)
+
+    def vTMv(self, v):
+        v_flat = v.to_torch()
+        return torch.dot(v_flat, torch.mv(self.data, v_flat))
+
+    def norm(self, ord=None):
+        return torch.linalg.norm(self.data, ord=ord)
+
+    def project_to_diag(self, v):
+        # TODO: test
+        return torch.mv(self.evecs.t(), v.to_torch())
+
+    def project_from_diag(self, v):
+        # TODO: test
+        return PVector(
+            layer_collection=self.layer_collection,
+            vector_repr=torch.mv(self.evecs, v),
+        )
+
+    def get_eigendecomposition(self):
+        # TODO: test
+        return self.evals, self.evecs
+
+    def trace(self):
+        return torch.trace(self.data)
+
+    def to_torch(self):
+        return self.data
+
+    def get_diag(self):
+        return torch.diag(self.data)
+
+    def __add__(self, other):
+        sum_data = self.data + other.data
+        return PMatDense(
+            generator=self.generator,
+            data=sum_data,
+            layer_collection=self.layer_collection,
+        )
+
+    def __sub__(self, other):
+        sub_data = self.data - other.data
+        return PMatDense(
+            generator=self.generator,
+            data=sub_data,
+            layer_collection=self.layer_collection,
+        )
+
+    def __rmul__(self, x):
+        return PMatDense(
+            generator=self.generator,
+            data=x * self.data,
+            layer_collection=self.layer_collection,
+        )
+
+    def mm(self, other):
+        """
+        Matrix-matrix product where `other` is another
+        instance of PMatDense
+
+        :param other: Other FIM matrix
+        :type other: :class:`nngeometry.object.PMatDense`
+
+        :return: The matrix-matrix product
+        :rtype: :class:`nngeometry.object.PMatDense`
+        """
+        return PMatDense(
+            generator=self.generator,
+            data=torch.mm(self.data, other.data),
+            layer_collection=self.layer_collection,
+        )
+
+
+class PMatDiag(PMatAbstract):
+    def __init__(self, layer_collection, generator, data=None, examples=None, **kwargs):
+        self._check_data_examples(data, examples)
+
+        self.layer_collection = layer_collection
+        self.generator = generator
+        if data is not None:
+            self.data = data
+        else:
+            self.data = generator.get_covariance_diag(
+                examples, layer_collection=layer_collection
+            )
+
+    def inv(self, regul=1e-8):
+        inv_tensor = 1.0 / (self.data + regul)
+        return PMatDiag(
+            generator=self.generator,
+            data=inv_tensor,
+            layer_collection=self.layer_collection,
+        )
+
+    def get_device(self):
+        return self.data.device
+
+    def mv(self, v):
+        v_flat = v.to_torch() * self.data
+        return PVector(v.layer_collection, vector_repr=v_flat)
+
+    def trace(self):
+        return self.data.sum()
+
+    def vTMv(self, v):
+        v_flat = v.to_torch()
+        return torch.dot(v_flat, self.data * v_flat)
+
+    def norm(self, ord=None):
+        if ord is None or ord == "fro":
+            return torch.sum(self.data**2) ** 0.5
+        elif ord == 2:
+            return torch.max(torch.abs(self.data))
+        elif ord == -2:
+            return torch.min(torch.abs(self.data))
+        else:
+            raise RuntimeError(f"ord {ord} not supported")
+
+    def to_torch(self):
+        return torch.diag(self.data)
+
+    def get_diag(self):
+        return self.data
+
+    def solvePVec(self, x, regul=1e-8, solve="default"):
+        """
+        solves v = Ax in x
+        """
+        # TODO: test
+        if solve != "default":
+            raise NotImplementedError
+        solution = x.to_torch() / (self.data + regul)
+        return PVector(layer_collection=x.layer_collection, vector_repr=solution)
+
+    def __add__(self, other):
+        sum_diags = self.data + other.data
+        return PMatDiag(
+            generator=self.generator,
+            data=sum_diags,
+            layer_collection=self.layer_collection,
+        )
+
+    def __sub__(self, other):
+        sub_diags = self.data - other.data
+        return PMatDiag(
+            generator=self.generator,
+            data=sub_diags,
+            layer_collection=self.layer_collection,
+        )
+
+    def __rmul__(self, x):
+        return PMatDiag(
+            generator=self.generator,
+            data=x * self.data,
+            layer_collection=self.layer_collection,
+        )
+
+    def mm(self, other):
+        """
+        Matrix-matrix product where `other` is another
+        instance of PMatDiag
+
+        :param other: Other FIM matrix
+        :type other: :class:`nngeometry.object.PMatDiag`
+
+        :return: The matrix-matrix product
+        :rtype: :class:`nngeometry.object.PMatDiag`
+        """
+        return PMatDiag(
+            generator=self.generator,
+            data=self.data * other.data,
+            layer_collection=self.layer_collection,
+        )
+
+
+class PMatBlockDiag(PMatAbstract):
+    """Block-diagonal matrix represented by one :class:`PBlock` per layer."""
+
+    def __init__(
+        self,
+        layer_collection,
+        generator,
+        data=None,
+        examples=None,
+        block_types=None,
+        **kwargs,
+    ):
+        self._check_data_examples(data, examples)
+
+        self.layer_collection = layer_collection
+        self.generator = generator
+        if block_types is None:
+            block_types = {
+                layer_id: PBlockDense for layer_id in layer_collection.layers
+            }
+        from_backend = data is None
+        if data is None:
+            data = self._get_block_data(
+                generator,
+                examples,
+                layer_collection,
+                block_types,
+                **kwargs,
+            )
+        self.data = self._construct_blocks(
+            layer_collection,
+            data,
+            block_types,
+            from_backend=from_backend,
+            **kwargs,
+        )
+        self._register_operation_hooks()
+        for layer_id, block in self.data.items():
+            if hasattr(block, "layer"):
+                block.layer = layer_collection.layers[layer_id]
+
+    def _register_operation_hooks(self):
+        if any(isinstance(block, PBlockEKFAC) for block in self.data.values()):
+            self._operation_callbacks = ("_check_diag_updated",)
+        else:
+            self._operation_callbacks = ()
+
+    def _operation_hooks(self):
+        for callback in self._operation_callbacks:
+            getattr(self, callback)()
+
+    @staticmethod
+    def _get_block_data(
+        generator, examples, layer_collection, block_types, strategy="kfac", **kwargs
+    ):
+        representations = {
+            layer_id: block_type.backend_representation
+            for layer_id, block_type in block_types.items()
+        }
+        return generator.get_covariance_blocks(
+            examples,
+            layer_collection=layer_collection,
+            representations=representations,
+            strategy=strategy,
+        )
+
+    @staticmethod
+    def _construct_blocks(
+        layer_collection, data, block_types, from_backend=False, **kwargs
+    ):
+        return {
+            layer_id: (
+                block
+                if isinstance(block, PBlock)
+                else block_types[layer_id].from_data(
+                    block,
+                    layer_collection.layers[layer_id],
+                    from_backend=from_backend,
+                    **kwargs,
+                )
+            )
+            for layer_id, block in data.items()
+        }
+
+    @classmethod
+    def from_mapping(
+        cls,
+        layer_collection,
+        generator,
+        default_representation,
+        map_layers_to,
+        data=None,
+        examples=None,
+        **kwargs,
+    ):
+        layer_collections = defaultdict(LayerCollection)
+        for layer_id, layer in layer_collection.layers.items():
+            representation = map_layers_to.get(type(layer), default_representation)
+            layer_collections[representation].add_layer(layer_id, layer)
+
+        blocks = {}
+        for representation, sub_layer_collection in layer_collections.items():
+            sub_data = (
+                None
+                if data is None
+                else {
+                    layer_id: data[layer_id] for layer_id in sub_layer_collection.layers
+                }
+            )
+            sub_matrix = representation(
+                layer_collection=sub_layer_collection,
+                generator=generator,
+                data=sub_data,
+                examples=examples,
+                **kwargs,
+            )
+            blocks.update(sub_matrix.data)
+
+        return cls(layer_collection=layer_collection, generator=generator, data=blocks)
+
+    def trace(self):
+        self._operation_hooks()
+        return sum(block.trace() for block in self.data.values())
+
+    def get_device(self):
+        return next(iter(self.data.values())).get_device()
+
+    def get_block_torch(self, layer_id, layer, split_weight_bias=True):
+        return self.data[layer_id].to_torch(
+            layer=layer, split_weight_bias=split_weight_bias
+        )
+
+    def to_torch(self, split_weight_bias=True):
+        self._operation_hooks()
+        size = self.layer_collection.numel()
+        first_layer_id, first_layer = next(iter(self.layer_collection.layers.items()))
+        dtype = self.data[first_layer_id].get_diag(first_layer).dtype
+        matrix = torch.zeros((size, size), device=self.get_device(), dtype=dtype)
+        for layer_id, layer in self.layer_collection.layers.items():
+            start = self.layer_collection.p_pos[layer_id]
+            numel = layer.numel()
+            matrix[start : start + numel, start : start + numel].add_(
+                self.get_block_torch(
+                    layer_id, layer, split_weight_bias=split_weight_bias
+                )
+            )
+        return matrix
+
+    def get_diag(self, split_weight_bias=True):
+        self._operation_hooks()
+        return torch.cat(
+            [
+                self.data[layer_id].get_diag(layer, split_weight_bias)
+                for layer_id, layer in self.layer_collection.layers.items()
+            ]
+        )
+
+    def mv(self, vector):
+        self._operation_hooks()
+        vector_dict = vector.to_dict()
+        out_dict = {}
+        layer_collection = self.layer_collection.merge(vector.layer_collection)
+        for layer_id, layer in layer_collection.layers.items():
+            values = vector_dict[layer_id]
+            out_dict[layer_id] = self.data[layer_id].mv(values, layer)
+        return PVector(layer_collection=layer_collection, dict_repr=out_dict)
+
+    def solve_block(self, d, layer_id, regul, solve, **kwargs):
+        layer = self.layer_collection.layers[layer_id]
+        block = self.data[layer_id]
+        solve = "default" if solve == "solve" else solve
+        return block.solve(d, regul=regul, solve=solve, layer=layer, **kwargs)
+
+    def solvePVec(self, x, regul=1e-8, solve="solve", **kwargs):
+        out_dict = {}
+        layer_collection = self.layer_collection.merge(x.layer_collection)
+        for layer_id in layer_collection.layers:
+            values = x.to_torch_layer(layer_id)
+            out_dict[layer_id] = self.solve_block(
+                values, layer_id, regul=regul, solve=solve, **kwargs
+            )
+        return PVector(layer_collection=layer_collection, dict_repr=out_dict)
+
+    def solvePFMap(self, x, regul=1e-8, solve="solve", **kwargs):
+        if any(isinstance(block, PBlockEKFAC) for block in self.data.values()):
+            out_dict = {}
+            layer_collection = self.layer_collection.merge(x.layer_collection)
+            for layer_id, layer, values in x.iter_by_layer():
+                block = self.data[layer_id]
+                if isinstance(block, PBlockEKFAC):
+                    out_dict[layer_id] = block.solvePFMap(
+                        values, layer, regul=regul, solve=solve
+                    )
+                else:
+                    output_size, batch_size = values[0].shape[:2]
+                    vectors = [
+                        part.reshape(output_size * batch_size, -1) for part in values
+                    ]
+                    flat = torch.cat(vectors, dim=-1)
+                    dense_block = block.to_torch()
+                    if callable(solve):
+                        solve_fn = solve
+                    elif solve in ("default", "solve"):
+                        solve_fn = torch.linalg.solve
+                    else:
+                        raise NotImplementedError
+                    solved = solve_fn(
+                        dense_block
+                        + regul
+                        * torch.eye(
+                            dense_block.size(0),
+                            device=dense_block.device,
+                            dtype=dense_block.dtype,
+                        ),
+                        flat.t(),
+                    ).t()
+                    weight_size = layer.weight.numel()
+                    result = (
+                        solved[:, :weight_size].reshape(
+                            output_size, batch_size, *layer.weight.size
+                        ),
+                    )
+                    if layer.has_bias():
+                        result += (
+                            solved[:, weight_size:].reshape(
+                                output_size, batch_size, *layer.bias.size
+                            ),
+                        )
+                    out_dict[layer_id] = result
+            return PFMapDense.from_dict(
+                generator=self.generator,
+                data_dict=out_dict,
+                layer_collection=layer_collection,
+            )
+        out_dict = {}
+        layer_collection = self.layer_collection.merge(x.layer_collection)
+        for layer_id in layer_collection.layers:
+            values = x.to_torch_layer(layer_id)
+            output_size, batch_size, *_ = values[0].size()
+            out_dict[layer_id] = tuple(
+                part.view(output_size, batch_size, -1)
+                for part in self.solve_block(
+                    values, layer_id, regul=regul, solve=solve, **kwargs
+                )
+            )
+        return PFMapDense.from_dict(
+            layer_collection=layer_collection,
+            generator=self.generator,
+            data_dict=out_dict,
+        )
+
+    def inv(self, regul=1e-8, **kwargs):
+        inverse_data = {}
+        for layer_id, block in self.data.items():
+            if isinstance(block, PBlockEKFAC):
+                inverse_data[layer_id] = block.pow(-1, regul=regul)
+            else:
+                inverse_data[layer_id] = block.inv(regul=regul, **kwargs)
+        return PMatBlockDiag(
+            generator=self.generator,
+            data=inverse_data,
+            layer_collection=self.layer_collection,
+        )
+
+    def norm(self, ord=None):  # noqa: A002
+        self._operation_hooks()
+        norm = math.inf if ord == -2 else 0
+        for block in self.data.values():
+            block_norm = block.norm(ord=ord)
+            if ord is None or ord == "fro":
+                norm += block_norm**2
+            elif ord == 2:
+                norm = max(norm, block_norm)
+            elif ord == -2:
+                norm = min(norm, block_norm)
+            else:
+                raise RuntimeError(f"Order {ord} not supported.")
+        if ord is None or ord == "fro":
+            norm **= 0.5
+        return norm
+
+    def vTMv(self, vector):
+        self._operation_hooks()
+        vector_dict = vector.to_dict()
+        norm2 = 0
+        layer_collection = self.layer_collection.merge(vector.layer_collection)
+        for layer_id, layer in layer_collection.layers.items():
+            values = vector_dict[layer_id]
+            result = self.data[layer_id].mv(values, layer)
+            flat = torch.cat([part.reshape(-1) for part in values])
+            flat_result = torch.cat([part.reshape(-1) for part in result])
+            norm2 += torch.dot(flat_result, flat)
+        return norm2
+
+    def __add__(self, other):
+        data = {
+            layer_id: PBlockDense(block.to_torch() + other.data[layer_id].to_torch())
+            for layer_id, block in self.data.items()
+        }
+        return PMatBlockDiag(
+            generator=self.generator, data=data, layer_collection=self.layer_collection
+        )
+
+    def __sub__(self, other):
+        data = {
+            layer_id: PBlockDense(block.to_torch() - other.data[layer_id].to_torch())
+            for layer_id, block in self.data.items()
+        }
+        return PMatBlockDiag(
+            generator=self.generator, data=data, layer_collection=self.layer_collection
+        )
+
+    def __rmul__(self, value):
+        self._operation_hooks()
+        data = {}
+        for layer_id, block in self.data.items():
+            if isinstance(block, PBlockEKFAC):
+                data[layer_id] = PBlockEKFAC(block.evecs, value * block.diag)
+            elif isinstance(block, PBlockKFAC):
+                data[layer_id] = value * block
+            else:
+                data[layer_id] = PBlockDense(value * block.to_torch())
+        return PMatBlockDiag(
+            generator=self.generator, data=data, layer_collection=self.layer_collection
+        )
+
+    def pinv(self, atol=1e-8):
+        data = {}
+        for layer_id, block in self.data.items():
+            if isinstance(block, PBlockEKFAC):
+                data[layer_id] = block.pow(-1, regul=atol, impl="lstsq")
+            else:
+                data[layer_id] = PBlockDense(
+                    torch.linalg.pinv(block.to_torch(), atol=atol)
+                )
+        return PMatBlockDiag(
+            generator=self.generator, data=data, layer_collection=self.layer_collection
+        )
+
+    def pow(self, power, regul=1e-8, impl="default", **kwargs):
+        self._operation_hooks()
+        if not all(hasattr(block, "pow") for block in self.data.values()):
+            raise NotImplementedError
+        data = {}
+        for layer_id, block in self.data.items():
+            if isinstance(block, PBlockEKFAC):
+                data[layer_id] = block.pow(power, regul=regul, impl=impl)
+            else:
+                data[layer_id] = block.pow(power, regul=regul, **kwargs)
+        return PMatBlockDiag(
+            generator=self.generator, data=data, layer_collection=self.layer_collection
+        )
+
+    def __pow__(self, power):
+        return self.pow(power)
+
+    def mapTMmap(self, pfmap, reduction="sum"):
+        self._operation_hooks()
+        return PMatAbstract.mapTMmap(self, pfmap, reduction=reduction)
+
+    def mm(self, other):
+        data = {
+            layer_id: (
+                block.mm(other.data[layer_id])
+                if isinstance(block, PBlockKFAC)
+                and isinstance(other.data[layer_id], PBlockKFAC)
+                else PBlockDense(
+                    torch.mm(block.to_torch(), other.data[layer_id].to_torch())
+                )
+            )
+            for layer_id, block in self.data.items()
+        }
+        return PMatBlockDiag(
+            generator=self.generator, data=data, layer_collection=self.layer_collection
+        )
+
+    def _check_diag_updated(self):
+        if getattr(self, "_kfac_coefficients", False):
+            warnings.warn(
+                "It is required that you call .update_diag to obtain the true "
+                "EKFAC matrix, otherwise the representation is equivalent to KFAC",
+                UserWarning,
+            )
+
+    def update_diag(self, examples):
+        layer_ids = getattr(self, "_ekfac_layer_ids", set())
+        if not layer_ids:
+            raise AttributeError("No EKFAC blocks need updating")
+        layer_collection = LayerCollection()
+        for layer_id in layer_ids:
+            layer_collection.add_layer(layer_id, self.layer_collection.layers[layer_id])
+        evecs = {layer_id: self.data[layer_id].evecs for layer_id in layer_ids}
+        diags = self.generator.get_kfe_diag(
+            evecs, examples, layer_collection=layer_collection
+        )
+        for layer_id in layer_ids:
+            self.data[layer_id] = PBlockEKFAC(evecs[layer_id], diags[layer_id])
+            self.data[layer_id].layer = self.layer_collection.layers[layer_id]
+        self._kfac_coefficients = False
+
+    def __getstate__(self):
+        state = super().__getstate__()
+        state["_ekfac_layer_ids"] = getattr(self, "_ekfac_layer_ids", set())
+        state["_kfac_coefficients"] = getattr(self, "_kfac_coefficients", False)
+        return state
+
+    def __setstate__(self, state_dict):
+        super().__setstate__(state_dict)
+        self._ekfac_layer_ids = state_dict.get("_ekfac_layer_ids", set())
+        self._kfac_coefficients = state_dict.get("_kfac_coefficients", False)
+        self._register_operation_hooks()
+
+
+class PMatKFAC(PMatBlockDiag):
+    """
+    KFAC representation from
+
+    1. Martens and Grosse, Optimizing neural networks with kronecker-factored
+       approximate curvature, ICML 2015
+    2. Grosse and Martens, A kronecker-factored approximate fisher matrix for
+       convolution layers, ICML 2016
+    3. Koroko, Anciaux-Sedrakian and Gharbia, Efficient approximations of the
+       fisher matrix in neural networks using kronecker product singular value
+       decomposition, ESAIM 2023
+
+    :param strategy: How to compute Kronecker factors. "kfac" is the default
+    strategy from the KFAC/KFE papers. "one_iter_kpsvd" uses one power
+    iteration as described in (3).
+    :type strategy: str
+    """
+
+    def __init__(
+        self,
+        layer_collection,
+        generator,
+        data=None,
+        examples=None,
+        strategy="kfac",
+        **kwargs,
+    ):
+        super().__init__(
+            layer_collection=layer_collection,
+            generator=generator,
+            data=data,
+            examples=examples,
+            block_types={layer_id: PBlockKFAC for layer_id in layer_collection.layers},
+            strategy=strategy,
+            **kwargs,
+        )
+
+    def update_kpsvd(self, examples):
+        """Update the Kronecker factors by one KPSVD iteration."""
+        self.data = self.generator.get_one_iter_kpsvd(
+            {layer_id: tuple(block) for layer_id, block in self.data.items()},
+            examples,
+            layer_collection=self.layer_collection,
+        )
+        self.data = {
+            layer_id: PBlockKFAC(*block) for layer_id, block in self.data.items()
+        }
+        for layer_id, block in self.data.items():
+            block.layer = self.layer_collection.layers[layer_id]
+
+    def compute_eigendecomposition(self, impl="eigh"):
+        self.evals = dict()
+        self.evecs = dict()
+        for layer_id, block in self.data.items():
+            (evals_a, evecs_a), (evals_g, evecs_g) = block.compute_eigendecomposition(
+                impl=impl
+            )
+            self.evals[layer_id] = (evals_a, evals_g)
+            self.evecs[layer_id] = (evecs_a, evecs_g)
+
+    def get_eigendecomposition(self):
+        return self.evals, self.evecs
+
+
+class PMatEKFAC(PMatBlockDiag):
+    """EKFAC matrix represented by one :class:`PBlockEKFAC` per layer."""
+
+    def __init__(
+        self,
+        layer_collection,
+        generator,
+        data=None,
+        examples=None,
+        eigendecomposition=None,
+        strategy="kfac",
+        **kwargs,
+    ):
+        self._check_data_examples(data, examples)
+        ekfac_layer_ids = set(layer_collection.layers)
+        if isinstance(data, tuple) and len(data) == 2:
+            evecs, diags = data
+            data = {
+                layer_id: (evecs[layer_id], diags[layer_id])
+                for layer_id in layer_collection.layers
+            }
+        self._ekfac_layer_ids = ekfac_layer_ids
+        self._kfac_coefficients = bool(ekfac_layer_ids) and (
+            data is None
+            or any(
+                not isinstance(data[layer_id], (PBlockEKFAC, tuple))
+                for layer_id in ekfac_layer_ids
+            )
+        )
+        super().__init__(
+            layer_collection=layer_collection,
+            generator=generator,
+            data=data,
+            examples=examples,
+            block_types={layer_id: PBlockEKFAC for layer_id in layer_collection.layers},
+            eigendecomposition=eigendecomposition,
+            strategy=strategy,
+            **kwargs,
+        )
+
+    @property
+    def evecs(self):
+        return {layer_id: block.evecs for layer_id, block in self.data.items()}
+
+    @property
+    def diags(self):
+        return {layer_id: block.diag for layer_id, block in self.data.items()}
+
+    def get_KFE(self, layer_id, layer, split_weight_bias=True):
+        return self.data[layer_id].get_KFE(layer, split_weight_bias=split_weight_bias)
+
+
+class PMatImplicit(PMatAbstract):
+    """
+    PMatImplicit is a very special representation, since
+    no elements of the matrix is ever computed, but instead
+    various linear algebra operations are performed implicitely
+    using efficient tricks.
+
+    The computations are done exactly, meaning that there is
+    no approximation involved. This is useful for networks too big
+    to fit in memory.
+    """
+
+    def __init__(self, layer_collection, generator, data=None, examples=None, **kwargs):
+        self.generator = generator
+
+        self.layer_collection = layer_collection
+        assert data is None
+
+        self.examples = examples
+
+    def mv(self, v):
+        return self.generator.implicit_mv(
+            v, self.examples, layer_collection=self.layer_collection
+        )
+
+    def vTMv(self, v):
+        if hasattr(self.generator, "implicit_vTMv"):
+            return self.generator.implicit_vTMv(
+                v, self.examples, layer_collection=self.layer_collection
+            )
+        else:
+            return v.dot(self.mv(v))
+
+    def trace(self):
+        if hasattr(self.generator, "implicit_trace"):
+            return self.generator.implicit_trace(
+                self.examples, layer_collection=self.layer_collection
+            )
+        else:
+            raise NotImplementedError
+
+    def mmap(self, pfmap):
+        if hasattr(self.generator, "implicit_mmap"):
+            return self.generator.implicit_mmap(
+                pfmap, self.examples, layer_collection=self.layer_collection
+            )
+        else:
+            return super().mmap(pfmap)
+
+    def norm(self, ord=None):
+        raise NotImplementedError
+
+    def to_torch(self):
+        raise NotImplementedError
+
+    def solvePVec(self, x, regul=1e-8, solve="cg", **kwargs):
+        if solve in ["default", "cg"]:
+            return cg(self, x, regul=regul, **kwargs)
+        else:
+            raise NotImplementedError
+
+    def get_diag(self):
+        raise NotImplementedError
+
+    def get_device(self):
+        return "none"
+
+
+class PMatLowRank(PMatAbstract):
+    def __init__(self, layer_collection, generator, data=None, examples=None, **kwargs):
+        self._check_data_examples(data, examples)
+
+        self.layer_collection = layer_collection
+        self.generator = generator
+        if data is not None:
+            self.data = data
+        else:
+            self.data = generator.get_jacobian(
+                examples, layer_collection=layer_collection
+            )
+            self.data /= self.data.size(1) ** 0.5
+
+    def vTMv(self, v):
+        data_mat = self.data.view(-1, self.data.size(-1))
+        Av = torch.mv(data_mat, v.to_torch())
+        return torch.dot(Av, Av)
+
+    def mapTMmap(self, pfmap, reduction=None):
+        data_mat = self.data.view(-1, self.data.size(-1))
+        pfmap_mat = pfmap.to_torch().view(-1, self.data.size(-1))
+        Amap = torch.mm(data_mat, pfmap_mat.t())
+        norm2 = (Amap**2).sum(dim=0).view(pfmap.size(0), pfmap.size(1))
+        if reduction == "sum":
+            return norm2.sum(dim=0)
+        elif reduction == "diag":
+            return norm2
+        else:
+            raise NotImplementedError
+
+    def to_torch(self):
+        # you probably don't want to do that: you are
+        # loosing the benefit of having a low rank representation
+        # of your matrix but instead compute the potentially
+        # much larger dense matrix
+        return torch.mm(
+            self.data.view(-1, self.data.size(-1)).t(),
+            self.data.view(-1, self.data.size(-1)),
+        )
+
+    def mv(self, v):
+        data_mat = self.data.view(-1, self.data.size(-1))
+        v_flat = torch.mv(data_mat.t(), torch.mv(data_mat, v.to_torch()))
+        return PVector(v.layer_collection, vector_repr=v_flat)
+
+    def mmap(self, pfmap):
+        data_mat = self.data.view(-1, self.data.size(-1))
+        pfmap_mat = pfmap.to_torch().view(-1, self.data.size(-1))
+        Amap = (
+            torch.mm(data_mat.t(), torch.mm(data_mat, pfmap_mat.t()))
+            .t()
+            .view(*pfmap.size())
+        )
+        return PFMapDense(self.layer_collection, generator=self.generator, data=Amap)
+
+    def compute_eigendecomposition(self, impl="svd"):
+        if impl == "svd":
+            _, S, Vh = torch.linalg.svd(
+                self.data.view(-1, self.data.size(-1)), full_matrices=False
+            )
+            self.evals, self.evecs = S.flip(0) ** 2, Vh.flip(0).t()
+        elif impl == "gram_eigh":
+            L, Q = torch.linalg.eigh(
+                torch.mm(
+                    self.data.view(-1, self.data.size(-1)),
+                    self.data.view(-1, self.data.size(-1)).t(),
+                )
+            )
+            L, Q = L[L > 0], Q[:, L > 0]
+            self.evals, self.evecs = (
+                L,
+                (self.data.view(-1, self.data.size(-1)).t() @ Q) / (L[None, :] ** 0.5),
+            )
+        else:
+            raise NotImplementedError
+
+    def get_eigendecomposition(self):
+        return self.evals, self.evecs
+
+    def trace(self):
+        A = torch.mm(
+            self.data.view(-1, self.data.size(-1)),
+            self.data.view(-1, self.data.size(-1)).t(),
+        )
+        return torch.trace(A)
+
+    def norm(self, ord=None):
+        A = torch.mm(
+            self.data.view(-1, self.data.size(-1)),
+            self.data.view(-1, self.data.size(-1)).t(),
+        )
+        return torch.linalg.norm(A, ord=ord)
+
+    def _gram_cholesky(self, regul=1e-8):
+        try:
+            assert self._cholesky_gram_regul == regul
+            L = self._cholesky_gram_factor
+
+        except (AttributeError, AssertionError):
+            A = torch.mm(
+                self.data.view(-1, self.data.size(-1)),
+                self.data.view(-1, self.data.size(-1)).t(),
+            )
+            A.diagonal().add_(regul)
+
+            L = torch.linalg.cholesky(A)
+
+            self._cholesky_gram_regul = regul
+            self._cholesky_gram_factor = L
+
+        return L
+
+    def solvePVec(self, v, regul=1e-8, solve="default", rcond=None):
+        dw = v.to_torch()
+
+        if solve in ["default", "solve"]:
+            if rcond is not None:
+                raise NotImplementedError("""rcond is not supported with default solve,
+                     use solve='eigendecomposition' instead.""")
+            gram_solution = torch.cholesky_solve(
+                torch.mv(self.data.view(-1, self.data.size(-1)), dw).view(-1, 1),
+                self._gram_cholesky(regul),
+            ).view(-1)
+            solution = (
+                dw - torch.mv(self.data.view(-1, self.data.size(-1)).t(), gram_solution)
+            ) / regul
+        elif solve == "eigendecomposition":
+            evals, evecs = self.get_eigendecomposition()
+            if rcond is None:
+                solution = (
+                    dw
+                    - torch.mv(
+                        evecs, torch.mv(evecs.t(), dw) * (evals / (evals + regul))
+                    )
+                ) / regul
+            else:
+                mask = evals > (evals.max() * rcond**2)
+                solution = torch.mv(
+                    evecs[:, mask],
+                    torch.mv(evecs[:, mask].t(), dw) / (evals[mask] + regul),
+                )
+        else:
+            raise NotImplementedError()
+
+        return PVector(layer_collection=v.layer_collection, vector_repr=solution)
+
+    def solvePFMap(self, pfmap, regul=1e-8, solve="default", rcond=None):
+        J = pfmap.to_torch().view(-1, pfmap.size(-1))
+
+        if solve in ["default", "solve"]:
+            if rcond is not None:
+                raise NotImplementedError("""rcond is not supported with default solve,
+                     using solve='eigendecomposition' instead.""")
+            gram_solutions = torch.cholesky_solve(
+                torch.mm(self.data.view(-1, self.data.size(-1)), J.t()),
+                self._gram_cholesky(regul),
+            )
+            solutions = (
+                J
+                - torch.mm(
+                    self.data.view(-1, self.data.size(-1)).t(), gram_solutions
+                ).t()
+            ) / regul
+        elif solve == "eigendecomposition":
+            evals, evecs = self.get_eigendecomposition()
+            if rcond is None:
+                solutions = (
+                    J
+                    - torch.mm(
+                        evecs,
+                        torch.mm(evecs.t(), J.t())
+                        * (evals[:, None] / (evals[:, None] + regul)),
+                    ).t()
+                ) / regul
+            else:
+                mask = evals > (evals.max() * rcond**2)
+                solutions = torch.mm(
+                    evecs[:, mask],
+                    torch.mm(evecs[:, mask].t(), J.t()) / (evals[mask, None] + regul),
+                ).t()
+        else:
+            raise NotImplementedError()
+
+        return PFMapDense(
+            layer_collection=pfmap.layer_collection,
+            generator=pfmap.generator,
+            data=solutions.view(*pfmap.size()),
+        )
+
+    def get_diag(self):
+        return (self.data.view(-1, self.data.size(-1)) ** 2).sum(dim=0)
+
+    def __rmul__(self, x):
+        return PMatLowRank(
+            generator=self.generator,
+            data=x**0.5 * self.data,
+            layer_collection=self.layer_collection,
+        )
+
+    def get_device(self):
+        return self.data.device
+
+
+class PMatQuasiDiag(PMatBlockDiag):
+    """
+    Quasidiagonal approximation as decribed in Ollivier,
+    Riemannian metrics for neural networks I: feedforward networks,
+    Information and Inference: A Journal of the IMA, 2015
+    """
+
+    def __init__(self, layer_collection, generator, data=None, examples=None, **kwargs):
+        super().__init__(
+            layer_collection=layer_collection,
+            generator=generator,
+            data=data,
+            examples=examples,
+            block_types={
+                layer_id: PBlockQuasiDiag for layer_id in layer_collection.layers
+            },
+            **kwargs,
+        )
+
+    def solvePFMap(self, x, regul=1e-8, solve="default", **kwargs):
+        return PMatAbstract.solvePFMap(self, x, regul=regul, solve=solve, **kwargs)
+
+
+class PMatEKFACBlockDiag(PMatBlockDiag):
+    """A mixed representation where EKFAC-table layers use EKFAC,
+    and other layers use a block-diagonal matrix"""
+
+    def __init__(self, layer_collection, generator, data=None, examples=None, **kwargs):
+        self._check_data_examples(data, examples)
+        ekfac_layer_ids = {
+            layer_id
+            for layer_id, layer in layer_collection.layers.items()
+            if type(layer) in (LinearLayer, Conv1dLayer, Conv2dLayer, EmbeddingLayer)
+        }
+        if isinstance(data, tuple) and len(data) == 2:
+            evecs, diags = data
+            data = {
+                layer_id: (evecs[layer_id], diags[layer_id])
+                for layer_id in ekfac_layer_ids
+            } | {
+                layer_id: data[layer_id]
+                for layer_id in layer_collection.layers
+                if layer_id not in ekfac_layer_ids
+            }
+        block_types = {
+            layer_id: (PBlockEKFAC if layer_id in ekfac_layer_ids else PBlockDense)
+            for layer_id in layer_collection.layers
+        }
+        self._kfac_coefficients = bool(ekfac_layer_ids) and (
+            data is None
+            or any(
+                not isinstance(data[layer_id], (PBlockEKFAC, tuple))
+                for layer_id in ekfac_layer_ids
+            )
+        )
+        super().__init__(
+            layer_collection=layer_collection,
+            generator=generator,
+            data=data,
+            examples=examples,
+            block_types=block_types,
+            **kwargs,
+        )
+        self._ekfac_layer_ids = ekfac_layer_ids
+
+
+class PMatEye(PMatAbstract):
+    def __init__(self, layer_collection, scaling=torch.tensor(1.0), **kwargs):
+        self.layer_collection = layer_collection
+        self.scaling = scaling
+        self.generator = None
+
+    def solvePVec(self, v, regul=1e-8, solve="default"):
+        if solve != "default":
+            raise NotImplementedError
+        solution = v.to_torch() / (self.scaling + regul)
+        return PVector(layer_collection=v.layer_collection, vector_repr=solution)
+
+    def vTMv(self, v):
+        v_flat = v.to_torch()
+        return self.scaling * torch.dot(v_flat, v_flat)
+
+    def norm(self, ord=None):
+        if ord is None or ord == "fro":
+            return torch.abs(self.scaling) * torch.sqrt(
+                torch.tensor(self.size(0), dtype=self.scaling.dtype)
+            )
+        elif ord in [-2, 2]:
+            return torch.abs(self.scaling)
+        else:
+            raise RuntimeError(f"ord {ord} not supported")
+
+    def mv(self, v):
+        v_flat = v.to_torch() * self.scaling
+        return PVector(v.layer_collection, vector_repr=v_flat)
+
+    def trace(self):
+        return self.scaling * self.size(0)
+
+    def get_device(self):
+        return self.scaling.device
+
+    def get_diag(self):
+        return self.scaling * torch.ones(
+            self.size(0), dtype=self.scaling.dtype, device=self.scaling.device
+        )
+
+    def to_torch(self):
+        return self.scaling * torch.eye(
+            self.size(0), dtype=self.scaling.dtype, device=self.scaling.device
+        )
+
+    def __rmul__(self, x):
+        return PMatEye(
+            layer_collection=self.layer_collection,
+            scaling=x * self.scaling,
+        )
+
+    def inv(self, regul=1e-8):
+        return PMatEye(
+            layer_collection=self.layer_collection,
+            scaling=(self.scaling + regul) ** -1,
+        )
+
+    def pinv(self, atol=1e-8):
+        return PMatEye(
+            layer_collection=self.layer_collection,
+            scaling=self.scaling**-1 if self.scaling > atol else torch.tensor(0.0),
+        )
