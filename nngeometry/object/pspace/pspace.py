@@ -1522,9 +1522,7 @@ class PMatQuasiDiag(PMatBlockDiag):
             )
         data = {
             layer_id: (
-                block
-                if isinstance(block, PBlockQuasiDiag)
-                else PBlockQuasiDiag(*block)
+                block if isinstance(block, PBlockQuasiDiag) else PBlockQuasiDiag(*block)
             )
             for layer_id, block in data.items()
         }
