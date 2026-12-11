@@ -193,10 +193,10 @@ class PMatAbstract(ABC):
         """
         raise NotImplementedError
 
-    def inverse(self, regul=1e-8):
+    def inverse(self, regul=1e-8, **kwargs):
         if hasattr(self, "inv"):
             warnings.warn("""Use inv() instead""", DeprecationWarning, stacklevel=2)
-            return self.inv(regul)
+            return self.inv(regul, **kwargs)
         else:
             raise NotImplementedError
 
@@ -684,7 +684,7 @@ class PMatBlockDiag(PMatAbstract):
             )
         return PVector(layer_collection=layer_collection, dict_repr=out_dict)
 
-    def solvePFMap(self, x, regul=1e-8, solve="solve"):
+    def solvePFMap(self, x, regul=1e-8, solve="solve", **kwargs):
         if any(isinstance(block, PBlockEKFAC) for block in self.data.values()):
             out_dict = {}
             layer_collection = self.layer_collection.merge(x.layer_collection)
@@ -742,7 +742,9 @@ class PMatBlockDiag(PMatAbstract):
             output_size, batch_size, *_ = values[0].size()
             out_dict[layer_id] = tuple(
                 part.view(output_size, batch_size, -1)
-                for part in self.solve_block(values, layer_id, regul=regul, solve=solve)
+                for part in self.solve_block(
+                    values, layer_id, regul=regul, solve=solve, **kwargs
+                )
             )
         return PFMapDense.from_dict(
             layer_collection=layer_collection,
@@ -750,13 +752,13 @@ class PMatBlockDiag(PMatAbstract):
             data_dict=out_dict,
         )
 
-    def inv(self, regul=1e-8):
+    def inv(self, regul=1e-8, **kwargs):
         inverse_data = {}
         for layer_id, block in self.data.items():
             if isinstance(block, PBlockEKFAC):
                 inverse_data[layer_id] = block.pow(-1, regul=regul)
             else:
-                inverse_data[layer_id] = block.inv(regul=regul)
+                inverse_data[layer_id] = block.inv(regul=regul, **kwargs)
         return PMatBlockDiag(
             generator=self.generator,
             data=inverse_data,
@@ -817,6 +819,8 @@ class PMatBlockDiag(PMatAbstract):
         for layer_id, block in self.data.items():
             if isinstance(block, PBlockEKFAC):
                 data[layer_id] = PBlockEKFAC(block.evecs, value * block.diag)
+            elif isinstance(block, PBlockKFAC):
+                data[layer_id] = value * block
             else:
                 data[layer_id] = PBlockDense(value * block.to_torch())
         return PMatBlockDiag(
@@ -836,14 +840,16 @@ class PMatBlockDiag(PMatAbstract):
             generator=self.generator, data=data, layer_collection=self.layer_collection
         )
 
-    def pow(self, power, regul=1e-8, impl="default"):
+    def pow(self, power, regul=1e-8, impl="default", **kwargs):
         self._operation_hooks()
         if not all(hasattr(block, "pow") for block in self.data.values()):
             raise NotImplementedError
-        data = {
-            layer_id: block.pow(power, regul=regul, impl=impl)
-            for layer_id, block in self.data.items()
-        }
+        data = {}
+        for layer_id, block in self.data.items():
+            if isinstance(block, PBlockEKFAC):
+                data[layer_id] = block.pow(power, regul=regul, impl=impl)
+            else:
+                data[layer_id] = block.pow(power, regul=regul, **kwargs)
         return PMatBlockDiag(
             generator=self.generator, data=data, layer_collection=self.layer_collection
         )
@@ -857,8 +863,13 @@ class PMatBlockDiag(PMatAbstract):
 
     def mm(self, other):
         data = {
-            layer_id: PBlockDense(
-                torch.mm(block.to_torch(), other.data[layer_id].to_torch())
+            layer_id: (
+                block.mm(other.data[layer_id])
+                if isinstance(block, PBlockKFAC)
+                and isinstance(other.data[layer_id], PBlockKFAC)
+                else PBlockDense(
+                    torch.mm(block.to_torch(), other.data[layer_id].to_torch())
+                )
             )
             for layer_id, block in self.data.items()
         }
@@ -955,77 +966,18 @@ class PMatKFAC(PMatBlockDiag):
         for layer_id, block in self.data.items():
             block.layer = self.layer_collection.layers[layer_id]
 
-    def inverse(self, regul=1e-8, use_pi=True):
-        warnings.warn("""Use inv() instead""", DeprecationWarning, stacklevel=2)
-        return self.inv(regul, use_pi)
-
-    def inv(self, regul=1e-8, use_pi=True):
-        inv_data = {
-            layer_id: block.inv(regul, use_pi) for layer_id, block in self.data.items()
-        }
-        return PMatKFAC(
-            generator=self.generator,
-            data=inv_data,
-            layer_collection=self.layer_collection,
-        )
-
-    def pow(self, pow, regul=1e-8, use_pi=True):
-        pow_data = {
-            layer_id: block.pow(pow, regul=regul, use_pi=use_pi)
-            for layer_id, block in self.data.items()
-        }
-        return PMatKFAC(
-            generator=self.generator,
-            data=pow_data,
-            layer_collection=self.layer_collection,
-        )
-
-    def __pow__(self, pow):
-        return self.pow(pow)
-
-    def __rmul__(self, other):
-        rmul_data = dict()
-        for layer_id, layer in self.layer_collection.layers.items():
-            a, g = self.data[layer_id]
-            rmul_data[layer_id] = (other**0.5 * a, other**0.5 * g)
-        return PMatKFAC(
-            generator=self.generator,
-            data=rmul_data,
-            layer_collection=self.layer_collection,
-        )
-
-    def solvePVec(self, x, regul=1e-8, solve="default", use_pi=True):
-        if solve != "default":
-            raise NotImplementedError
-        return super().solvePVec(x, regul=regul, solve=solve, use_pi=use_pi)
-
-    def solvePFMap(self, x, regul=1e-8, solve="default", use_pi=True):
-        return PMatAbstract.solvePFMap(self, x, regul=regul, solve=solve, use_pi=use_pi)
-
     def compute_eigendecomposition(self, impl="eigh"):
         self.evals = dict()
         self.evecs = dict()
-        if impl == "eigh":
-            for layer_id in self.layer_collection.layers.keys():
-                a, g = self.data[layer_id]
-                evals_a, evecs_a = torch.linalg.eigh(a)
-                evals_g, evecs_g = torch.linalg.eigh(g)
-                self.evals[layer_id] = (evals_a, evals_g)
-                self.evecs[layer_id] = (evecs_a, evecs_g)
-        else:
-            raise NotImplementedError
+        for layer_id, block in self.data.items():
+            (evals_a, evecs_a), (evals_g, evecs_g) = (
+                block.compute_eigendecomposition(impl=impl)
+            )
+            self.evals[layer_id] = (evals_a, evals_g)
+            self.evecs[layer_id] = (evecs_a, evecs_g)
 
     def get_eigendecomposition(self):
         return self.evals, self.evecs
-
-    def mm(self, other):
-        data = {
-            layer_id: block.mm(other.data[layer_id])
-            for layer_id, block in self.data.items()
-        }
-        return PMatKFAC(
-            generator=self.generator, data=data, layer_collection=self.layer_collection
-        )
 
 
 class PMatEKFAC(PMatBlockDiag):

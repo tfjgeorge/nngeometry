@@ -285,7 +285,7 @@ class PBlockKFAC(PBlock):
                 for index in range(len(solutions[0]))
             )
 
-        values = weight.reshape(layer.weight.size(0), -1)
+        values = weight.reshape(weight.shape[0], -1)
         if layer.has_bias():
             values = torch.cat([values, vector[1].unsqueeze(1)], dim=1)
         solve_g, _, _, _ = torch.linalg.lstsq(g_reg, values)
@@ -360,6 +360,18 @@ class PBlockKFAC(PBlock):
 
     def mm(self, other):
         return PBlockKFAC(torch.mm(self.a, other.a), torch.mm(self.g, other.g))
+
+    def __rmul__(self, value):
+        scale = value**0.5
+        return PBlockKFAC(scale * self.a, scale * self.g, layer=self.layer)
+
+    def compute_eigendecomposition(self, impl="eigh"):
+        if impl != "eigh":
+            raise NotImplementedError
+        return (
+            torch.linalg.eigh(self.a),
+            torch.linalg.eigh(self.g),
+        )
 
 
 class PBlockEKFAC(PBlock):
