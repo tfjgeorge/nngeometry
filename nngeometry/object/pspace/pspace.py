@@ -19,6 +19,7 @@ from nngeometry.object.pspace.pblocks import (
     PBlockDense,
     PBlockEKFAC,
     PBlockKFAC,
+    PBlockQuasiDiag,
 )
 from nngeometry.object.vector import PVector
 from nngeometry.solve import cg
@@ -608,6 +609,8 @@ class PMatBlockDiag(PMatAbstract):
         block = self.data[layer_id]
         if isinstance(block, PBlockEKFAC):
             return block.solve(d, layer, regul=regul, solve=solve)
+        if isinstance(block, PBlockQuasiDiag):
+            return block.solve(d, layer, regul=regul, solve=solve)
 
         values = d[0].view(-1, layer.weight.numel())
         if layer.has_bias():
@@ -626,7 +629,7 @@ class PMatBlockDiag(PMatAbstract):
         layer_collection = self.layer_collection.merge(x.layer_collection)
         for layer_id in layer_collection.layers:
             values = x.to_torch_layer(layer_id)
-            if isinstance(self.data[layer_id], PBlockEKFAC):
+            if isinstance(self.data[layer_id], (PBlockEKFAC, PBlockQuasiDiag)):
                 out_dict[layer_id] = self.data[layer_id].solve(
                     values,
                     layer_collection.layers[layer_id],
@@ -1504,7 +1507,7 @@ class PMatLowRank(PMatAbstract):
         return self.data.device
 
 
-class PMatQuasiDiag(PMatAbstract):
+class PMatQuasiDiag(PMatBlockDiag):
     """
     Quasidiagonal approximation as decribed in Ollivier,
     Riemannian metrics for neural networks I: feedforward networks,
@@ -1513,155 +1516,26 @@ class PMatQuasiDiag(PMatAbstract):
 
     def __init__(self, layer_collection, generator, data=None, examples=None, **kwargs):
         self._check_data_examples(data, examples)
-
-        self.layer_collection = layer_collection
-        self.generator = generator
-        if data is not None:
-            self.data = data
-        else:
-            self.data = generator.get_covariance_quasidiag(
+        if data is None:
+            data = generator.get_covariance_quasidiag(
                 examples, layer_collection=layer_collection
             )
-
-    def get_device(self):
-        return next(iter(self.data.values()))[0].device
-
-    def to_torch(self):
-        s = self.layer_collection.numel()
-        M = torch.zeros((s, s), device=self.get_device())
-        for layer_id in self.layer_collection.layers.keys():
-            diag, cross = self.data[layer_id]
-            block_s = diag.size(0)
-            block = torch.diag(diag)
-            if cross is not None:
-                out_s = cross.size(0)
-                in_s = cross.numel() // out_s
-
-                block_bias = torch.cat(
-                    (
-                        cross.view(cross.size(0), -1).t().reshape(-1, 1),
-                        torch.zeros((out_s * in_s, out_s), device=self.get_device()),
-                    ),
-                    dim=1,
-                )
-                block_bias = (
-                    block_bias.view(in_s, out_s + 1, out_s)
-                    .transpose(0, 1)
-                    .reshape(-1, out_s)[: in_s * out_s, :]
-                )
-
-                block[: in_s * out_s, in_s * out_s :].copy_(block_bias)
-                block[in_s * out_s :, : in_s * out_s].copy_(block_bias.t())
-            start = self.layer_collection.p_pos[layer_id]
-            M[start : start + block_s, start : start + block_s].add_(block)
-        return M
-
-    def norm(self, ord=None):
-        if ord is None or ord == "fro":
-            norm2 = 0
-            for layer_id in self.layer_collection.layers.keys():
-                diag, cross = self.data[layer_id]
-                norm2 += torch.dot(diag, diag)
-                if cross is not None:
-                    norm2 += 2 * torch.dot(cross.view(-1), cross.view(-1))
-
-            return norm2**0.5
-        else:
-            raise RuntimeError(f"Order {ord} not supported.")
-
-    def get_diag(self):
-        return torch.cat(
-            [self.data[l_id][0] for l_id in self.layer_collection.layers.keys()]
+        data = {
+            layer_id: (
+                block
+                if isinstance(block, PBlockQuasiDiag)
+                else PBlockQuasiDiag(*block)
+            )
+            for layer_id, block in data.items()
+        }
+        super().__init__(
+            layer_collection=layer_collection,
+            generator=generator,
+            data=data,
         )
 
-    def trace(self):
-        return sum(
-            [self.data[l_id][0].sum() for l_id in self.layer_collection.layers.keys()]
-        )
-
-    def vTMv(self, vs):
-        vs_dict = vs.to_dict()
-        out = 0
-        for layer_id, layer in self.layer_collection.layers.items():
-            diag, cross = self.data[layer_id]
-            v_weight = vs_dict[layer_id][0]
-            if layer.has_bias():
-                v_bias = vs_dict[layer_id][1]
-            mv_bias = None
-            mv_weight = diag[: layer.weight.numel()] * v_weight.view(-1)
-            if layer.has_bias():
-                mv_bias = diag[layer.weight.numel() :] * v_bias.view(-1)
-                mv_bias += (cross * v_weight).view(v_bias.size(0), -1).sum(dim=1)
-                if len(cross.size()) == 2:
-                    mv_weight += (cross * v_bias.view(-1, 1)).view(-1)
-                elif len(cross.size()) == 4:
-                    mv_weight += (cross * v_bias.view(-1, 1, 1, 1)).view(-1)
-                else:
-                    raise NotImplementedError
-                out += torch.dot(mv_bias, v_bias)
-
-            out += torch.dot(mv_weight, v_weight.view(-1))
-        return out
-
-    def mv(self, vs):
-        vs_dict = vs.to_dict()
-        out_dict = dict()
-        for layer_id, layer in self.layer_collection.layers.items():
-            diag, cross = self.data[layer_id]
-
-            v_weight = vs_dict[layer_id][0]
-            if layer.has_bias():
-                v_bias = vs_dict[layer_id][1]
-
-            mv_bias = None
-            mv_weight = diag[: layer.weight.numel()].view(*v_weight.size()) * v_weight
-            if layer.has_bias():
-                mv_bias = diag[layer.weight.numel() :] * v_bias.view(-1)
-                mv_bias += (cross * v_weight).view(v_bias.size(0), -1).sum(dim=1)
-                if len(cross.size()) == 2:
-                    mv_weight += cross * v_bias.view(-1, 1)
-                elif len(cross.size()) == 4:
-                    mv_weight += cross * v_bias.view(-1, 1, 1, 1)
-                else:
-                    raise NotImplementedError
-
-            out_dict[layer_id] = (mv_weight, mv_bias)
-        return PVector(layer_collection=vs.layer_collection, dict_repr=out_dict)
-
-    def solvePVec(self, x, regul=1e-8, solve="default"):
-        if solve != "default":
-            raise NotImplementedError
-
-        vs_dict = x.to_dict()
-        out_dict = dict()
-        for layer_id, layer in self.layer_collection.layers.items():
-            diag, cross = self.data[layer_id]
-
-            v_weight = vs_dict[layer_id][0]
-            # keep original size
-            s_w = v_weight.size()
-            v_weight = v_weight.view(s_w[0], -1)
-
-            d_weight = diag[: layer.weight.numel()].view(s_w[0], -1) + regul
-            solve_b = None
-            if layer.bias is None:
-                solve_w = v_weight / d_weight
-            else:
-                v_bias = vs_dict[layer_id][1]
-                d_bias = diag[layer.weight.numel() :] + regul
-
-                cross = cross.view(s_w[0], -1)
-
-                solve_b_denom = d_bias - bdot(cross / d_weight, cross)
-                solve_b = (v_bias - bdot(cross / d_weight, v_weight)) / solve_b_denom
-
-                solve_w = (v_weight - solve_b.unsqueeze(1) * cross) / d_weight
-
-            out_dict[layer_id] = (solve_w.view(*s_w), solve_b)
-        return PVector(layer_collection=x.layer_collection, dict_repr=out_dict)
-
-    def solvePFMap(self, x, regul=1e-8, solve="default", use_pi=True):
-        return PMatAbstract.solvePFMap(self, x, regul=regul, solve=solve, use_pi=use_pi)
+    def solvePFMap(self, x, regul=1e-8, solve="default", **kwargs):
+        return PMatAbstract.solvePFMap(self, x, regul=regul, solve=solve, **kwargs)
 
 
 class PMatEKFACBlockDiag(PMatBlockDiag):
@@ -1798,10 +1672,3 @@ class PMatEye(PMatAbstract):
             layer_collection=self.layer_collection,
             scaling=self.scaling**-1 if self.scaling > atol else torch.tensor(0.0),
         )
-
-
-def bdot(A, B):
-    """
-    batched dot product
-    """
-    return torch.matmul(A.unsqueeze(1), B.unsqueeze(2)).squeeze(1).squeeze(1)

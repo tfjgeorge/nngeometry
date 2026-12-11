@@ -378,3 +378,119 @@ class PBlockEKFAC(PBlock):
 
     def __getitem__(self, index):
         return (self.evecs, self.diag)[index]
+
+
+class PBlockQuasiDiag(PBlock):
+    """Quasi-diagonal block for one layer, including weight-bias terms."""
+
+    def __init__(self, diag, cross, layer=None):
+        self.diag = diag
+        self.cross = cross
+        self.layer = layer
+
+    def to_torch(self, layer=None, split_weight_bias=True):
+        if layer is None:
+            layer = self.layer
+        block = torch.diag(self.diag)
+        if self.cross is not None:
+            weight_size = layer.weight.numel()
+            output_size = layer.bias.numel()
+            cross = self.cross.reshape(output_size, -1)
+            block_bias = torch.zeros(
+                (weight_size, output_size),
+                device=self.diag.device,
+                dtype=self.diag.dtype,
+            )
+            output_indices = torch.arange(output_size, device=self.diag.device)
+            output_indices = output_indices.repeat_interleave(
+                weight_size // output_size
+            )
+            block_bias[
+                torch.arange(weight_size, device=self.diag.device), output_indices
+            ] = cross.reshape(-1)
+            block[:weight_size, weight_size:] = block_bias
+            block[weight_size:, :weight_size] = block_bias.t()
+        return block
+
+    def trace(self):
+        return self.diag.sum()
+
+    def get_diag(self, layer=None, split_weight_bias=True):
+        return self.diag
+
+    def norm(self, ord=None):  # noqa: A002
+        if ord is None or ord == "fro":
+            norm2 = torch.dot(self.diag, self.diag)
+            if self.cross is not None:
+                norm2 += 2 * torch.sum(self.cross**2)
+            return norm2.sqrt()
+        raise RuntimeError(f"Order {ord} not supported.")
+
+    def get_device(self):
+        return self.diag.device
+
+    def mv(self, vector, layer):
+        weight = vector[0]
+        weight_size = layer.weight.numel()
+        mv_weight = self.diag[:weight_size].view_as(weight) * weight
+        if not layer.has_bias():
+            return (mv_weight,)
+
+        bias = vector[1]
+        cross = self.cross.view_as(weight)
+        cross_bias = cross * bias.view(-1, *([1] * (weight.dim() - 1)))
+        mv_weight = mv_weight + cross_bias
+        mv_bias = self.diag[weight_size:] * bias
+        mv_bias = mv_bias + (cross * weight).reshape(bias.numel(), -1).sum(dim=1)
+        return mv_weight, mv_bias
+
+    def solve(self, vector, layer, regul=1e-8, solve="default"):
+        if solve not in ("default", "solve"):
+            raise NotImplementedError
+
+        weight = vector[0]
+        weight_size = layer.weight.numel()
+        weight_shape = layer.weight.size
+
+        if not layer.has_bias():
+            weight_diag = self.diag[:weight_size].view_as(weight) + regul
+            return (weight / weight_diag,)
+
+        output_size = layer.bias.numel()
+        weight_diag = self.diag[:weight_size].view(weight_shape)
+        weight_diag = weight_diag.reshape(output_size, -1)
+        weight_diag = weight_diag + regul
+        values_weight = weight.reshape(output_size, -1)
+        bias = vector[1]
+        values_bias = bias.reshape(output_size)
+        cross = self.cross.reshape(output_size, -1)
+        bias_diag = self.diag[weight_size:] + regul
+        schur = bias_diag - (cross**2 / weight_diag).sum(dim=1)
+        result_bias = (
+            values_bias - (cross / weight_diag * values_weight).sum(dim=1)
+        ) / schur
+        result_weight = (values_weight - result_bias.unsqueeze(1) * cross) / weight_diag
+        return result_weight.reshape_as(weight), result_bias.reshape_as(bias)
+
+    def inv(self, regul=1e-8):
+        if self.cross is None:
+            return PBlockQuasiDiag(1 / (self.diag + regul), None, layer=self.layer)
+
+        layer = self.layer
+        weight_size = layer.weight.numel()
+        output_size = layer.bias.numel()
+        weight_diag = self.diag[:weight_size].reshape(output_size, -1) + regul
+        bias_diag = self.diag[weight_size:] + regul
+        cross = self.cross.reshape(output_size, -1)
+        schur = bias_diag - (cross**2 / weight_diag).sum(dim=1)
+        inv_weight_diag = 1 / weight_diag + cross**2 / weight_diag**2 / schur[:, None]
+        inv_cross = -cross / weight_diag / schur[:, None]
+        inv_bias_diag = 1 / schur
+        diag = torch.cat([inv_weight_diag.reshape(-1), inv_bias_diag])
+        return PBlockQuasiDiag(diag, inv_cross.reshape_as(self.cross), layer=layer)
+
+    def __iter__(self):
+        return iter((self.diag, self.cross))
+
+    def __getitem__(self, index):
+        return (self.diag, self.cross)[index]
