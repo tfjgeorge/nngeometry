@@ -8,6 +8,16 @@ from nngeometry.maths import kronecker
 class PBlock(ABC):
     """Abstract representation of a single parameter-space matrix block."""
 
+    backend_representation = "dense"
+
+    @classmethod
+    def from_data(cls, data, layer, **kwargs):
+        if isinstance(data, cls):
+            return data
+        if isinstance(data, tuple):
+            return cls(*data, layer=layer)
+        return cls(data)
+
     @abstractmethod
     def to_torch(self):
         raise NotImplementedError
@@ -43,6 +53,14 @@ class PBlock(ABC):
 
 class PBlockDense(PBlock):
     """Dense representation of the block associated with one layer."""
+
+    backend_representation = "dense"
+
+    @classmethod
+    def from_data(cls, data, layer, **kwargs):
+        if isinstance(data, cls):
+            return data
+        return cls(data)
 
     def __init__(self, data):
         self.data = data
@@ -114,6 +132,14 @@ class PBlockDense(PBlock):
 
 class PBlockKFAC(PBlock):
     """Kronecker-factored representation of a single layer block."""
+
+    backend_representation = "kfac"
+
+    @classmethod
+    def from_data(cls, data, layer, **kwargs):
+        if isinstance(data, cls):
+            return data
+        return cls(*data, layer=layer)
 
     def __init__(self, a, g, layer=None):
         self.a = a
@@ -256,6 +282,30 @@ class PBlockKFAC(PBlock):
 class PBlockEKFAC(PBlock):
     """Eigenvalue-corrected Kronecker block for one layer."""
 
+    backend_representation = "kfac"
+
+    @classmethod
+    def from_data(
+        cls, data, layer, from_backend=False, eigendecomposition=None, **kwargs
+    ):
+        if isinstance(data, cls):
+            return data
+        if from_backend and isinstance(data, PBlockKFAC):
+            data = tuple(data)
+        if from_backend:
+            if eigendecomposition is None:
+                eigendecomposition = torch.linalg.eigh
+            a, g = data
+            evals_a, evecs_a = eigendecomposition(a)
+            evals_g, evecs_g = eigendecomposition(g)
+            diag = (
+                evals_a[:, None] * evals_g[None, :]
+                if layer.transposed
+                else evals_g[:, None] * evals_a[None, :]
+            )
+            return cls((evecs_a, evecs_g), diag, layer=layer)
+        return cls(*data, layer=layer)
+
     def __init__(self, evecs, diag, layer=None):
         self.evecs = evecs
         self.diag = diag
@@ -382,6 +432,8 @@ class PBlockEKFAC(PBlock):
 
 class PBlockQuasiDiag(PBlock):
     """Quasi-diagonal block for one layer, including weight-bias terms."""
+
+    backend_representation = "quasidiag"
 
     def __init__(self, diag, cross, layer=None):
         self.diag = diag

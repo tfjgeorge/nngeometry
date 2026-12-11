@@ -168,113 +168,51 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
         return diag_m
 
-    @instance_buffer_handles
     def get_covariance_quasidiag(self, examples, layer_collection):
-        if self.centering:
-            raise NotImplementedError
-
-        layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
-
-        self._handles += self._add_hooks(
-            self._hook_savex,
-            self._hook_compute_quasidiag,
-            layerid_to_mod,
+        return self.get_covariance_blocks(
+            examples,
             layer_collection,
+            {layer_id: "quasidiag" for layer_id in layer_collection.layers},
         )
-        forward = partial(self._forward, layerid_to_mod.values())
 
-        device = self._check_same_device(layerid_to_mod.values())
-        dtype = self._check_same_dtype(layerid_to_mod.values())
-
-        loader = self._get_dataloader(examples)
-        n_examples = len(loader.sampler)
-        self._buffer["blocks"] = dict()
-        for layer_id, layer in layer_collection.layers.items():
-            s = layer.numel()
-            if layer.bias is None:
-                self._buffer["blocks"][layer_id] = (
-                    torch.zeros((s,), device=device, dtype=dtype),
-                    None,
-                )
-            else:
-                cross_s = layer.weight.size
-                self._buffer["blocks"][layer_id] = (
-                    torch.zeros((s,), device=device, dtype=dtype),
-                    torch.zeros(cross_s, device=device, dtype=dtype),
-                )
-
-        for d in self._get_iter_loader(loader):
-            self._buffer["xs"] = dict()
-            output, backward = forward(*d)
-            output = output.sum(dim=0)
-            n_output = output.size(-1)
-            for i in range(n_output):
-                backward(
-                    output[i],
-                    retain_graph=i < n_output - 1,
-                )
-        for d, c in self._buffer["blocks"].values():
-            d.div_(self._normalization(n_examples))
-            if c is not None:
-                c.div_(self._normalization(n_examples))
-
-        return self._buffer["blocks"]
-
-    @instance_buffer_handles
     def get_covariance_layer_blocks(self, examples, layer_collection):
-        if self.centering:
-            raise NotImplementedError
-        layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
-
-        self._handles += self._add_hooks(
-            self._hook_savex,
-            self._hook_compute_layer_blocks,
-            layerid_to_mod,
+        return self.get_covariance_blocks(
+            examples,
             layer_collection,
+            {layer_id: "dense" for layer_id in layer_collection.layers},
         )
-        forward = partial(self._forward, layerid_to_mod.values())
 
-        device = self._check_same_device(layerid_to_mod.values())
-        dtype = self._check_same_dtype(layerid_to_mod.values())
-
-        loader = self._get_dataloader(examples)
-        n_examples = len(loader.sampler)
-        self._buffer["blocks"] = dict()
-        for layer_id, layer in layer_collection.layers.items():
-            s = layer.numel()
-            self._buffer["blocks"][layer_id] = torch.zeros(
-                (s, s), device=device, dtype=dtype
-            )
-
-        for d in self._get_iter_loader(loader):
-            self._buffer["xs"] = dict()
-            output, backward = forward(*d)
-            output = output.sum(dim=0)
-            n_output = output.size(-1)
-            for i in range(n_output):
-                backward(
-                    output[i],
-                    retain_graph=i < n_output - 1,
-                )
-        blocks = {
-            m: self._buffer["blocks"][m] / self._normalization(n_examples)
-            for m in self._buffer["blocks"].keys()
-        }
-        return blocks
+    def get_kfac_blocks(self, examples, layer_collection, strategy="kfac"):
+        return self.get_covariance_blocks(
+            examples,
+            layer_collection,
+            {layer_id: "kfac" for layer_id in layer_collection.layers},
+            strategy=strategy,
+        )
 
     @instance_buffer_handles
-    def get_kfac_blocks(self, examples, layer_collection, strategy="kfac"):
-        layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
-        if strategy == "kfac":
-            hook_gy = self._hook_compute_kfac_blocks
-        elif strategy == "one_iter_kpsvd":
-            hook_gy = self._hook_init_kpsvd_blocks
-        else:
-            raise NotImplementedError()
+    def get_covariance_blocks(
+        self, examples, layer_collection, representations, strategy="kfac"
+    ):
+        """Accumulate different block representations in one data pass.
 
+        ``representations`` maps each layer id to ``dense``, ``quasidiag``, or
+        ``kfac``. The latter also supports the ``one_iter_kpsvd`` initializer.
+        """
+        if self.centering:
+            raise NotImplementedError
+        if strategy not in ("kfac", "one_iter_kpsvd"):
+            raise NotImplementedError
+        valid_representations = {"dense", "quasidiag", "kfac"}
+        if any(rep not in valid_representations for rep in representations.values()):
+            raise ValueError(f"representations must be one of {valid_representations}")
+        if set(representations) != set(layer_collection.layers):
+            raise ValueError("representations must specify every layer exactly once")
+
+        layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
         self._handles += self._add_hooks(
             self._hook_savex,
-            hook_gy,
+            self._hook_compute_block,
             layerid_to_mod,
             layer_collection,
         )
@@ -285,27 +223,36 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
         loader = self._get_dataloader(examples)
         n_examples = len(loader.sampler)
+        self._buffer["representations"] = representations
+        self._buffer["strategy"] = strategy
         self._buffer["blocks"] = dict()
         for layer_id, layer in layer_collection.layers.items():
-            layer_class = layer.__class__.__name__
-            if layer_class == "LinearLayer":
-                sG = layer.out_features
-                sA = layer.in_features
-            elif layer_class == "Conv2dLayer":
-                sG = layer.out_channels
-                sA = layer.in_channels * layer.kernel_size[0] * layer.kernel_size[1]
-            elif layer_class == "Conv1dLayer":
-                sG = layer.out_channels
-                sA = layer.in_channels * layer.kernel_size[0]
-            elif layer_class == "EmbeddingLayer":
-                sG = layer.embedding_dim
-                sA = layer.num_embeddings
-            if layer.has_bias():
-                sA += 1
-            self._buffer["blocks"][layer_id] = (
-                torch.zeros((sA, sA), device=device, dtype=dtype),
-                torch.zeros((sG, sG), device=device, dtype=dtype),
-            )
+            representation = representations[layer_id]
+            if representation == "dense":
+                self._buffer["blocks"][layer_id] = torch.zeros(
+                    (layer.numel(), layer.numel()), device=device, dtype=dtype
+                )
+            elif representation == "quasidiag":
+                diagonal = torch.zeros((layer.numel(),), device=device, dtype=dtype)
+                cross = (
+                    torch.zeros(layer.weight.size, device=device, dtype=dtype)
+                    if layer.has_bias()
+                    else None
+                )
+                self._buffer["blocks"][layer_id] = (diagonal, cross)
+            else:
+                if strategy == "one_iter_kpsvd" and layer.__class__.__name__ not in (
+                    "LinearLayer",
+                    "Conv2dLayer",
+                    "Conv1dLayer",
+                    "EmbeddingLayer",
+                ):
+                    raise NotImplementedError
+                s_g, s_a = self._kfac_block_sizes(layer)
+                self._buffer["blocks"][layer_id] = (
+                    torch.zeros((s_a, s_a), device=device, dtype=dtype),
+                    torch.zeros((s_g, s_g), device=device, dtype=dtype),
+                )
 
         for d in self._get_iter_loader(loader):
             self._buffer["xs"] = dict()
@@ -317,25 +264,60 @@ class TorchHooksJacobianBackend(AbstractBackend):
                     output[self._buffer["i_output"]],
                     retain_graph=self._buffer["i_output"] < n_output - 1,
                 )
-        for layer_id in layer_collection.layers.keys():
-            self._buffer["blocks"][layer_id][0].div_(n_examples)
-            self._buffer["blocks"][layer_id][1].div_(n_examples)
+        blocks = {}
+        for layer_id, representation in representations.items():
+            block = self._buffer["blocks"][layer_id]
+            if representation == "dense":
+                block.div_(self._normalization(n_examples))
+            elif representation == "quasidiag":
+                for part in block:
+                    if part is not None:
+                        part.div_(self._normalization(n_examples))
+            else:
+                block[0].div_(n_examples)
+                block[1].div_(n_examples)
+                if strategy == "kfac":
+                    block[0].mul_(n_output**0.5)
+                    block[1].div_(n_output**0.5)
+                else:
+                    # 3.1.2 in https://arxiv.org/pdf/2406.17748v1
+                    trace = torch.trace(block[1])
+                    block[0].div_(trace**0.5)
+                    block[1].div_(trace**0.5)
+                if self.scale == "none":
+                    block[0].mul_(n_examples**0.5)
+                    block[1].mul_(n_examples**0.5)
+            blocks[layer_id] = block
+        return blocks
 
-            if strategy == "kfac":
-                self._buffer["blocks"][layer_id][0].mul_(n_output**0.5)
-                self._buffer["blocks"][layer_id][1].div_(n_output**0.5)
+    @staticmethod
+    def _kfac_block_sizes(layer):
+        layer_class = layer.__class__.__name__
+        if layer_class == "LinearLayer":
+            s_g, s_a = layer.out_features, layer.in_features
+        elif layer_class == "Conv2dLayer":
+            s_g = layer.out_channels
+            s_a = layer.in_channels * layer.kernel_size[0] * layer.kernel_size[1]
+        elif layer_class == "Conv1dLayer":
+            s_g = layer.out_channels
+            s_a = layer.in_channels * layer.kernel_size[0]
+        elif layer_class == "EmbeddingLayer":
+            s_g, s_a = layer.embedding_dim, layer.num_embeddings
+        else:
+            raise NotImplementedError
+        if layer.has_bias():
+            s_a += 1
+        return s_g, s_a
 
-            elif strategy == "one_iter_kpsvd":
-                # 3.1.2 in https://arxiv.org/pdf/2406.17748v1
-                tr = torch.trace(self._buffer["blocks"][layer_id][1])
-                self._buffer["blocks"][layer_id][0].div_(tr**0.5)
-                self._buffer["blocks"][layer_id][1].div_(tr**0.5)
-
-            if self.scale == "none":
-                self._buffer["blocks"][layer_id][0].mul_(n_examples**0.5)
-                self._buffer["blocks"][layer_id][1].mul_(n_examples**0.5)
-
-        return self._buffer["blocks"]
+    def _hook_compute_block(self, mod, gy, layer_id, layer_collection):
+        representation = self._buffer["representations"][layer_id]
+        if representation == "dense":
+            return self._hook_compute_layer_blocks(mod, gy, layer_id, layer_collection)
+        if representation == "quasidiag":
+            return self._hook_compute_quasidiag(mod, gy, layer_id, layer_collection)
+        if self._buffer["strategy"] == "one_iter_kpsvd":
+            return self._hook_init_kpsvd_blocks(mod, gy, layer_id, layer_collection)
+        return self._hook_compute_kfac_blocks(mod, gy, layer_id, layer_collection)
 
     @instance_buffer_handles
     def get_one_iter_kpsvd(self, blocks, examples, layer_collection):

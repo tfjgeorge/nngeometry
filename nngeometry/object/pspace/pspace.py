@@ -504,22 +504,75 @@ class PMatDiag(PMatAbstract):
 class PMatBlockDiag(PMatAbstract):
     """Block-diagonal matrix represented by one :class:`PBlock` per layer."""
 
-    def __init__(self, layer_collection, generator, data=None, examples=None, **kwargs):
+    def __init__(
+        self,
+        layer_collection,
+        generator,
+        data=None,
+        examples=None,
+        block_types=None,
+        **kwargs,
+    ):
         self._check_data_examples(data, examples)
 
         self.layer_collection = layer_collection
         self.generator = generator
+        if block_types is None:
+            block_types = {
+                layer_id: PBlockDense for layer_id in layer_collection.layers
+            }
+        from_backend = data is None
         if data is None:
-            data = generator.get_covariance_layer_blocks(
-                examples, layer_collection=layer_collection
+            data = self._get_block_data(
+                generator,
+                examples,
+                layer_collection,
+                block_types,
+                **kwargs,
             )
-        self.data = {
-            layer_id: block if isinstance(block, PBlock) else PBlockDense(block)
-            for layer_id, block in data.items()
-        }
+        self.data = self._construct_blocks(
+            layer_collection,
+            data,
+            block_types,
+            from_backend=from_backend,
+            **kwargs,
+        )
         for layer_id, block in self.data.items():
             if hasattr(block, "layer"):
                 block.layer = layer_collection.layers[layer_id]
+
+    @staticmethod
+    def _get_block_data(
+        generator, examples, layer_collection, block_types, strategy="kfac", **kwargs
+    ):
+        representations = {
+            layer_id: block_type.backend_representation
+            for layer_id, block_type in block_types.items()
+        }
+        return generator.get_covariance_blocks(
+            examples,
+            layer_collection=layer_collection,
+            representations=representations,
+            strategy=strategy,
+        )
+
+    @staticmethod
+    def _construct_blocks(
+        layer_collection, data, block_types, from_backend=False, **kwargs
+    ):
+        return {
+            layer_id: (
+                block
+                if isinstance(block, PBlock)
+                else block_types[layer_id].from_data(
+                    block,
+                    layer_collection.layers[layer_id],
+                    from_backend=from_backend,
+                    **kwargs,
+                )
+            )
+            for layer_id, block in data.items()
+        }
 
     @classmethod
     def from_mapping(
@@ -842,22 +895,17 @@ class PMatKFAC(PMatBlockDiag):
         strategy="kfac",
         **kwargs,
     ):
-        self._check_data_examples(data, examples)
-        if data is None:
-            data = generator.get_kfac_blocks(
-                examples, layer_collection=layer_collection, strategy=strategy
-            )
-        data = {
-            layer_id: block if isinstance(block, PBlockKFAC) else PBlockKFAC(*block)
-            for layer_id, block in data.items()
-        }
         super().__init__(
             layer_collection=layer_collection,
             generator=generator,
             data=data,
+            examples=examples,
+            block_types={
+                layer_id: PBlockKFAC for layer_id in layer_collection.layers
+            },
+            strategy=strategy,
+            **kwargs,
         )
-        for layer_id, block in self.data.items():
-            block.layer = layer_collection.layers[layer_id]
 
     def update_kpsvd(self, examples):
         """Update the Kronecker factors by one KPSVD iteration."""
@@ -1002,46 +1050,28 @@ class PMatEKFAC(PMatBlockDiag):
         **kwargs,
     ):
         self._check_data_examples(data, examples)
-        if eigendecomposition is None:
-            eigendecomposition = lambda x: torch.linalg.eigh(x)
-
-        if data is None:
-            kfac_blocks = generator.get_kfac_blocks(
-                examples, layer_collection=layer_collection, strategy=strategy
-            )
-            data = {}
-            for layer_id, layer in layer_collection.layers.items():
-                a, g = kfac_blocks[layer_id]
-                evals_a, evecs_a = eigendecomposition(a)
-                evals_g, evecs_g = eigendecomposition(g)
-                if layer.transposed:
-                    diag = evals_a[:, None] * evals_g[None, :]
-                else:
-                    diag = evals_g[:, None] * evals_a[None, :]
-                data[layer_id] = PBlockEKFAC((evecs_a, evecs_g), diag)
-            self._kfac_coefficients = True
-        else:
-            self._kfac_coefficients = False
-            if isinstance(data, tuple) and len(data) == 2:
-                evecs, diags = data
-                data = {
-                    layer_id: PBlockEKFAC(evecs[layer_id], diags[layer_id])
-                    for layer_id in layer_collection.layers
-                }
-            else:
-                data = {
-                    layer_id: (
-                        block if isinstance(block, PBlockEKFAC) else PBlockEKFAC(*block)
-                    )
-                    for layer_id, block in data.items()
-                }
+        if isinstance(data, tuple) and len(data) == 2:
+            evecs, diags = data
+            data = {
+                layer_id: (evecs[layer_id], diags[layer_id])
+                for layer_id in layer_collection.layers
+            }
+        self._kfac_coefficients = data is None or any(
+            not isinstance(block, (PBlockEKFAC, tuple))
+            for block in (data.values() if isinstance(data, dict) else ())
+        )
         super().__init__(
             layer_collection=layer_collection,
             generator=generator,
             data=data,
+            examples=examples,
+            block_types={
+                layer_id: PBlockEKFAC for layer_id in layer_collection.layers
+            },
+            eigendecomposition=eigendecomposition,
+            strategy=strategy,
+            **kwargs,
         )
-        for layer_id, block in self.data.items():
-            block.layer = layer_collection.layers[layer_id]
 
     @property
     def evecs(self):
@@ -1515,21 +1545,15 @@ class PMatQuasiDiag(PMatBlockDiag):
     """
 
     def __init__(self, layer_collection, generator, data=None, examples=None, **kwargs):
-        self._check_data_examples(data, examples)
-        if data is None:
-            data = generator.get_covariance_quasidiag(
-                examples, layer_collection=layer_collection
-            )
-        data = {
-            layer_id: (
-                block if isinstance(block, PBlockQuasiDiag) else PBlockQuasiDiag(*block)
-            )
-            for layer_id, block in data.items()
-        }
         super().__init__(
             layer_collection=layer_collection,
             generator=generator,
             data=data,
+            examples=examples,
+            block_types={
+                layer_id: PBlockQuasiDiag for layer_id in layer_collection.layers
+            },
+            **kwargs,
         )
 
     def solvePFMap(self, x, regul=1e-8, solve="default", **kwargs):
@@ -1547,62 +1571,36 @@ class PMatEKFACBlockDiag(PMatBlockDiag):
             for layer_id, layer in layer_collection.layers.items()
             if type(layer) in (LinearLayer, Conv1dLayer, Conv2dLayer, EmbeddingLayer)
         }
-        ekfac_layers = LayerCollection(
-            OrderedDict(
-                (key, layer)
-                for key, layer in layer_collection.layers.items()
-                if key in ekfac_layer_ids
+        if isinstance(data, tuple) and len(data) == 2:
+            evecs, diags = data
+            data = {
+                layer_id: (evecs[layer_id], diags[layer_id])
+                for layer_id in ekfac_layer_ids
+            } | {
+                layer_id: data[layer_id]
+                for layer_id in layer_collection.layers
+                if layer_id not in ekfac_layer_ids
+            }
+        block_types = {
+            layer_id: (
+                PBlockEKFAC if layer_id in ekfac_layer_ids else PBlockDense
+            )
+            for layer_id in layer_collection.layers
+        }
+        self._kfac_coefficients = bool(ekfac_layer_ids) and (
+            data is None
+            or any(
+                not isinstance(data[layer_id], (PBlockEKFAC, tuple))
+                for layer_id in ekfac_layer_ids
             )
         )
-        dense_layer_ids = set(layer_collection.layers) - ekfac_layer_ids
-        dense_layers = LayerCollection(
-            OrderedDict(
-                (key, layer)
-                for key, layer in layer_collection.layers.items()
-                if key in dense_layer_ids
-            )
-        )
-
-        blocks = {}
-        self._kfac_coefficients = False
-        if ekfac_layer_ids:
-            if data is None:
-                ekfac_data = None
-            elif isinstance(data, tuple) and len(data) == 2:
-                ekfac_data = tuple(
-                    {layer_id: part[layer_id] for layer_id in ekfac_layer_ids}
-                    for part in data
-                )
-            else:
-                ekfac_data = {layer_id: data[layer_id] for layer_id in ekfac_layer_ids}
-            ekfac = PMatEKFAC(
-                layer_collection=ekfac_layers,
-                generator=generator,
-                data=ekfac_data,
-                examples=examples,
-                **kwargs,
-            )
-            blocks.update(ekfac.data)
-            self._kfac_coefficients = ekfac._kfac_coefficients
-
-        if dense_layer_ids:
-            if data is None:
-                dense_data = generator.get_covariance_layer_blocks(
-                    examples, layer_collection=dense_layers
-                )
-            else:
-                dense_data = {layer_id: data[layer_id] for layer_id in dense_layer_ids}
-            blocks.update(
-                {
-                    layer_id: block if isinstance(block, PBlock) else PBlockDense(block)
-                    for layer_id, block in dense_data.items()
-                }
-            )
-
         super().__init__(
             layer_collection=layer_collection,
             generator=generator,
-            data=blocks,
+            data=data,
+            examples=examples,
+            block_types=block_types,
+            **kwargs,
         )
         self._ekfac_layer_ids = ekfac_layer_ids
 
