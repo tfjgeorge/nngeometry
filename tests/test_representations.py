@@ -11,8 +11,12 @@ from tasks import (
 from utils import check_tensors
 
 from nngeometry.backend import TorchHooksJacobianBackend
-from nngeometry.object.map import PFMapDense, random_pfmap
-from nngeometry.object.pspace import (
+from nngeometry.object import (
+    PBlockDense,
+    PBlockEKFAC,
+    PBlockKFAC,
+    PBlockQuasiDiag,
+    PFMapDense,
     PMatBlockDiag,
     PMatDense,
     PMatDiag,
@@ -20,12 +24,7 @@ from nngeometry.object.pspace import (
     PMatKFAC,
     PMatQuasiDiag,
 )
-from nngeometry.object.pspace.pblockdiag import (
-    PBlockDense,
-    PBlockEKFAC,
-    PBlockKFAC,
-    PBlockQuasiDiag,
-)
+from nngeometry.object.map import random_pfmap
 from nngeometry.object.vector import random_pvector
 
 nonlinear_tasks = [get_conv_gn_task, get_fullyconnect_task, get_conv_task]
