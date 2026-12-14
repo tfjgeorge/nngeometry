@@ -193,13 +193,6 @@ class PMatAbstract(ABC):
         """
         raise NotImplementedError
 
-    def inverse(self, regul=1e-8, **kwargs):
-        if hasattr(self, "inv"):
-            warnings.warn("""Use inv() instead""", DeprecationWarning, stacklevel=2)
-            return self.inv(regul, **kwargs)
-        else:
-            raise NotImplementedError
-
     def size(self, dim=None):
         """
         Size of the matrix as a tuple, regardless of the actual size in memory.
@@ -582,42 +575,6 @@ class PMatBlockDiag(PMatAbstract):
             for layer_id, block in data.items()
         }
 
-    @classmethod
-    def from_mapping(
-        cls,
-        layer_collection,
-        generator,
-        default_representation,
-        map_layers_to,
-        data=None,
-        examples=None,
-        **kwargs,
-    ):
-        layer_collections = defaultdict(LayerCollection)
-        for layer_id, layer in layer_collection.layers.items():
-            representation = map_layers_to.get(type(layer), default_representation)
-            layer_collections[representation].add_layer(layer_id, layer)
-
-        blocks = {}
-        for representation, sub_layer_collection in layer_collections.items():
-            sub_data = (
-                None
-                if data is None
-                else {
-                    layer_id: data[layer_id] for layer_id in sub_layer_collection.layers
-                }
-            )
-            sub_matrix = representation(
-                layer_collection=sub_layer_collection,
-                generator=generator,
-                data=sub_data,
-                examples=examples,
-                **kwargs,
-            )
-            blocks.update(sub_matrix.data)
-
-        return cls(layer_collection=layer_collection, generator=generator, data=blocks)
-
     def trace(self):
         self._operation_hooks()
         return sum(block.trace() for block in self.data.values())
@@ -626,9 +583,7 @@ class PMatBlockDiag(PMatAbstract):
         return next(iter(self.data.values())).get_device()
 
     def get_block_torch(self, layer_id, split_weight_bias=True):
-        return self.data[layer_id].to_torch(
-            split_weight_bias=split_weight_bias
-        )
+        return self.data[layer_id].to_torch(split_weight_bias=split_weight_bias)
 
     def to_torch(self, split_weight_bias=True):
         self._operation_hooks()
