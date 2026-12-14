@@ -62,6 +62,10 @@ def test_PMat_pickle():
         with open("/tmp/PMat.pkl", "rb") as f:
             PMat_pkl = pkl.load(f)
 
+        if repr is PMatBlockDiag:
+            assert not hasattr(PMat_pkl, "update_diag")
+            assert not hasattr(PMat_pkl, "_kfac_coefficients")
+
         check_tensors(PMat.to_torch(), PMat_pkl.to_torch())
 
 
@@ -92,6 +96,9 @@ def test_PMat_pickle_EKFAC():
             PMat_pkl = pkl.load(f)
         with open("/tmp/PMat2.pkl", "rb") as f:
             PMat2_pkl = pkl.load(f)
+
+        assert callable(PMat_pkl.update_diag)
+        assert callable(PMat2_pkl.update_diag)
 
         with pytest.raises(AttributeError):
             PMat_pkl.update_diag(loader)

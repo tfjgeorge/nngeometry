@@ -1,7 +1,7 @@
 import math
 import warnings
 from abc import ABC, abstractmethod
-from collections import defaultdict
+from functools import partial
 
 import torch
 
@@ -10,7 +10,6 @@ from nngeometry.layercollection import (
     Conv1dLayer,
     Conv2dLayer,
     EmbeddingLayer,
-    LayerCollection,
     LinearLayer,
 )
 from nngeometry.object.map import PFMap, PFMapAdjoint, PFMapDense
@@ -507,6 +506,7 @@ class PMatBlockDiag(PMatAbstract):
         **kwargs,
     ):
         self._check_data_examples(data, examples)
+        self._operation_callbacks = ()
 
         self.layer_collection = layer_collection
         self.generator = generator
@@ -530,13 +530,25 @@ class PMatBlockDiag(PMatAbstract):
             from_backend=from_backend,
             **kwargs,
         )
-        self._register_operation_hooks()
+        if PBlockEKFAC in block_types.values():
+            self._register_ekfac()
 
-    def _register_operation_hooks(self):
+    def _register_ekfac(self):
+        self.update_diag = partial(PBlockEKFAC.update_diag, self)
+        self._operation_callbacks = ("_check_diag_updated",)
+
+    def __getstate__(self):
+        state = super().__getstate__()
+        state.pop("update_diag", None)
+        state["_kfac_coefficients"] = getattr(self, "_kfac_coefficients", False)
+        return state
+
+    def __setstate__(self, state_dict):
+        super().__setstate__(state_dict)
+        self._operation_callbacks = ()
         if any(isinstance(block, PBlockEKFAC) for block in self.data.values()):
-            self._operation_callbacks = ("_check_diag_updated",)
-        else:
-            self._operation_callbacks = ()
+            self._kfac_coefficients = state_dict.get("_kfac_coefficients", False)
+            self._register_ekfac()
 
     def _operation_hooks(self):
         for callback in self._operation_callbacks:
@@ -797,36 +809,6 @@ class PMatBlockDiag(PMatAbstract):
                 UserWarning,
             )
 
-    def update_diag(self, examples):
-        layer_ids = getattr(self, "_ekfac_layer_ids", set())
-        if not layer_ids:
-            raise AttributeError("No EKFAC blocks need updating")
-        layer_collection = LayerCollection()
-        for layer_id in layer_ids:
-            layer_collection.add_layer(layer_id, self.layer_collection.layers[layer_id])
-        evecs = {layer_id: self.data[layer_id].evecs for layer_id in layer_ids}
-        diags = self.generator.get_kfe_diag(
-            evecs, examples, layer_collection=layer_collection
-        )
-        for layer_id in layer_ids:
-            self.data[layer_id] = PBlockEKFAC(
-                (evecs[layer_id], diags[layer_id]),
-                layer=self.layer_collection.layers[layer_id],
-            )
-        self._kfac_coefficients = False
-
-    def __getstate__(self):
-        state = super().__getstate__()
-        state["_ekfac_layer_ids"] = getattr(self, "_ekfac_layer_ids", set())
-        state["_kfac_coefficients"] = getattr(self, "_kfac_coefficients", False)
-        return state
-
-    def __setstate__(self, state_dict):
-        super().__setstate__(state_dict)
-        self._ekfac_layer_ids = state_dict.get("_ekfac_layer_ids", set())
-        self._kfac_coefficients = state_dict.get("_kfac_coefficients", False)
-        self._register_operation_hooks()
-
 
 class PMatKFAC(PMatBlockDiag):
     """
@@ -912,7 +894,6 @@ class PMatEKFAC(PMatBlockDiag):
                 layer_id: (evecs[layer_id], diags[layer_id])
                 for layer_id in layer_collection.layers
             }
-        self._ekfac_layer_ids = ekfac_layer_ids
         self._kfac_coefficients = bool(ekfac_layer_ids) and (
             data is None
             or any(
@@ -1278,7 +1259,6 @@ class PMatEKFACBlockDiag(PMatBlockDiag):
             block_types=block_types,
             **kwargs,
         )
-        self._ekfac_layer_ids = ekfac_layer_ids
 
 
 class PMatEye(PMatAbstract):

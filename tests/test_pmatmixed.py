@@ -37,7 +37,10 @@ def test_pmatmixed_ekfac_uses_single_loader_pass():
 def test_pmatmixed_ekfac_operation_hook_checks_diag_update():
     loader, lc, _, model, function = get_conv_bn_task()
     generator = TorchHooksJacobianBackend(model=model, function=function)
-    matrix = PMatEKFACBlockDiag(layer_collection=lc, generator=generator, examples=loader)
+    matrix = PMatEKFACBlockDiag(
+        layer_collection=lc, generator=generator, examples=loader
+    )
+    assert callable(matrix.update_diag)
 
     with pytest.warns(UserWarning, match=r"call \.update_diag"):
         matrix.trace()
@@ -46,6 +49,14 @@ def test_pmatmixed_ekfac_operation_hook_checks_diag_update():
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         matrix.trace()
+
+
+def test_blockdiag_without_ekfac_has_no_update_diag():
+    loader, lc, _, model, function = get_conv_bn_task()
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    matrix = PMatBlockDiag(layer_collection=lc, generator=generator, examples=loader)
+
+    assert not hasattr(matrix, "update_diag")
 
 
 def test_pmatmixed_ekfac():

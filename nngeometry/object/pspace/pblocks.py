@@ -2,6 +2,7 @@ from abc import ABC, abstractmethod
 
 import torch
 
+from nngeometry.layercollection import LayerCollection
 from nngeometry.maths import kronecker
 
 
@@ -442,6 +443,30 @@ class PBlockEKFAC(PBlock):
 
     def get_KFE_diag(self):
         return self.diag.reshape(-1)
+
+    @staticmethod
+    def update_diag(pmatblockdiag, examples):
+        """Update EKFAC blocks in the PMatBlockDiag this method is bound to."""
+        layer_ids = [
+            layer_id
+            for layer_id, block in pmatblockdiag.data.items()
+            if isinstance(block, PBlockEKFAC)
+        ]
+        layer_collection = LayerCollection()
+        for layer_id in layer_ids:
+            layer_collection.add_layer(
+                layer_id, pmatblockdiag.layer_collection.layers[layer_id]
+            )
+        evecs = {layer_id: pmatblockdiag.data[layer_id].evecs for layer_id in layer_ids}
+        diags = pmatblockdiag.generator.get_kfe_diag(
+            evecs, examples, layer_collection=layer_collection
+        )
+        for layer_id in layer_ids:
+            pmatblockdiag.data[layer_id] = PBlockEKFAC(
+                (evecs[layer_id], diags[layer_id]),
+                layer=pmatblockdiag.layer_collection.layers[layer_id],
+            )
+        pmatblockdiag._kfac_coefficients = False
 
     def get_diag(self, split_weight_bias=True):
         return torch.diag(self.to_torch(split_weight_bias=split_weight_bias))
