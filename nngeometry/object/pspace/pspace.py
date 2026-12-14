@@ -1249,9 +1249,6 @@ class PMatQuasiDiag(PMatBlockDiag):
             **kwargs,
         )
 
-    def solvePFMap(self, x, regul=1e-8, solve="default", **kwargs):
-        return PMatAbstract.solvePFMap(self, x, regul=regul, solve=solve, **kwargs)
-
 
 class PMatEye(PMatAbstract):
     def __init__(self, layer_collection, scaling=torch.tensor(1.0), **kwargs):

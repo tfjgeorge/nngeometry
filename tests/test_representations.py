@@ -247,6 +247,13 @@ def test_blockdiag_dense_operations():
     torch.testing.assert_close(
         blockdiag.inv(1e-3).to_torch(), torch.linalg.inv(regularized)
     )
+    pinv = blockdiag.pinv(atol=1e-6)
+    assert all(isinstance(block, PBlockDense) for block in pinv.data.values())
+    for layer_id, block in blockdiag.data.items():
+        torch.testing.assert_close(
+            pinv.data[layer_id].to_torch(),
+            torch.linalg.pinv(block.to_torch(), atol=1e-6),
+        )
     torch.testing.assert_close((blockdiag + other).to_torch(), 2 * dense)
     torch.testing.assert_close((blockdiag - other).to_torch(), torch.zeros_like(dense))
     torch.testing.assert_close((2.5 * blockdiag).to_torch(), 2.5 * dense)
