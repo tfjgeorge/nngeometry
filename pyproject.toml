@@ -65,7 +65,8 @@ omit = ["tests/*"]
 [tool.coverage.report]
 exclude_lines = [
     "pragma: no cover",
-    "@abstractmethod"
+    "@abstractmethod",
+    "raise NotImplementedError"
 ]
 
 [tool.ruff]
