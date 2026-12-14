@@ -679,25 +679,6 @@ class PBlockQuasiDiag(PBlock):
         result_weight = (values_weight - result_bias.unsqueeze(1) * cross) / weight_diag
         return result_weight.reshape_as(weight), result_bias.reshape_as(bias)
 
-    def inv(self, regul=1e-8):
-        if self.cross is None:
-            return PBlockQuasiDiag((1 / (self.diag + regul), None), layer=self.layer)
-
-        layer = self.layer
-        weight_size = layer.weight.numel()
-        output_size = layer.bias.numel()
-        weight_diag = self.diag[:weight_size].reshape(output_size, -1) + regul
-        bias_diag = self.diag[weight_size:] + regul
-        cross = self.cross.reshape(output_size, -1)
-        schur = bias_diag - (cross**2 / weight_diag).sum(dim=1)
-        inv_weight_diag = 1 / weight_diag + cross**2 / weight_diag**2 / schur[:, None]
-        inv_cross = -cross / weight_diag / schur[:, None]
-        inv_bias_diag = 1 / schur
-        diag = torch.cat([inv_weight_diag.reshape(-1), inv_bias_diag])
-        return PBlockQuasiDiag(
-            (diag, inv_cross.reshape_as(self.cross)), layer=self.layer
-        )
-
     def __iter__(self):
         return iter((self.diag, self.cross))
 
