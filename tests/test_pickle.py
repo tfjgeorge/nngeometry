@@ -11,7 +11,6 @@ from nngeometry.object.pspace import (
     PMatDense,
     PMatDiag,
     PMatEKFAC,
-    PMatEKFACBlockDiag,
     PMatLowRank,
     PMatQuasiDiag,
 )
@@ -79,35 +78,31 @@ def test_PMat_pickle_EKFAC():
 
     v = random_pvector(lc)
 
-    for repr in [
-        PMatEKFACBlockDiag,
-        PMatEKFAC,
-    ]:
-        PMat = repr(generator=generator, examples=loader, layer_collection=lc)
-        PMat2 = repr(generator=generator, examples=loader, layer_collection=lc)
-        PMat2.update_diag(loader)
+    PMat = PMatEKFAC(generator=generator, examples=loader, layer_collection=lc)
+    PMat2 = PMatEKFAC(generator=generator, examples=loader, layer_collection=lc)
+    PMat2.update_diag(loader)
 
-        with open("/tmp/PMat.pkl", "wb") as f:
-            pkl.dump(PMat, f)
-        with open("/tmp/PMat2.pkl", "wb") as f:
-            pkl.dump(PMat2, f)
+    with open("/tmp/PMat.pkl", "wb") as f:
+        pkl.dump(PMat, f)
+    with open("/tmp/PMat2.pkl", "wb") as f:
+        pkl.dump(PMat2, f)
 
-        with open("/tmp/PMat.pkl", "rb") as f:
-            PMat_pkl = pkl.load(f)
-        with open("/tmp/PMat2.pkl", "rb") as f:
-            PMat2_pkl = pkl.load(f)
+    with open("/tmp/PMat.pkl", "rb") as f:
+        PMat_pkl = pkl.load(f)
+    with open("/tmp/PMat2.pkl", "rb") as f:
+        PMat2_pkl = pkl.load(f)
 
-        assert callable(PMat_pkl.update_diag)
-        assert callable(PMat2_pkl.update_diag)
+    assert callable(PMat_pkl.update_diag)
+    assert callable(PMat2_pkl.update_diag)
 
-        with pytest.raises(AttributeError):
-            PMat_pkl.update_diag(loader)
+    with pytest.raises(AttributeError):
+        PMat_pkl.update_diag(loader)
 
-        torch.testing.assert_close(PMat.to_torch(), PMat_pkl.to_torch())
-        torch.testing.assert_close(PMat2.to_torch(), PMat2_pkl.to_torch())
+    torch.testing.assert_close(PMat.to_torch(), PMat_pkl.to_torch())
+    torch.testing.assert_close(PMat2.to_torch(), PMat2_pkl.to_torch())
 
-        torch.testing.assert_close(PMat.mv(v).to_torch(), PMat_pkl.mv(v).to_torch())
-        torch.testing.assert_close(PMat2.mv(v).to_torch(), PMat2_pkl.mv(v).to_torch())
+    torch.testing.assert_close(PMat.mv(v).to_torch(), PMat_pkl.mv(v).to_torch())
+    torch.testing.assert_close(PMat2.mv(v).to_torch(), PMat2_pkl.mv(v).to_torch())
 
 
 def test_PVector_pickle():

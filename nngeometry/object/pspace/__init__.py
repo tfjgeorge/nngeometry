@@ -3,7 +3,6 @@ from .pspace import (
     PMatDense,
     PMatDiag,
     PMatEKFAC,
-    PMatEKFACBlockDiag,
     PMatEye,
     PMatImplicit,
     PMatKFAC,
@@ -20,6 +19,5 @@ __all__ = [
     "PMatKFAC",
     "PMatLowRank",
     "PMatQuasiDiag",
-    "PMatEKFACBlockDiag",
     "PMatEye",
 ]

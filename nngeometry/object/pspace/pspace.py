@@ -802,7 +802,7 @@ class PMatBlockDiag(PMatAbstract):
         )
 
     def _check_diag_updated(self):
-        if getattr(self, "_kfac_coefficients", False):
+        if getattr(self, "_kfac_coefficients", True):
             warnings.warn(
                 "It is required that you call .update_diag to obtain the true "
                 "EKFAC matrix, otherwise the representation is equivalent to KFAC",
@@ -874,7 +874,25 @@ class PMatKFAC(PMatBlockDiag):
 
 
 class PMatEKFAC(PMatBlockDiag):
-    """EKFAC matrix represented by one :class:`PBlockEKFAC` per layer."""
+    """EKFAC representation from
+
+    1. George, Laurent, Bouthillier, Ballas and Vincent, Fast approximate natural
+       gradient descent in a kronecker factored eigenbasis, NeurIPS 2018
+    2. Koroko, Anciaux-Sedrakian and Gharbia, Efficient approximations of the
+       fisher matrix in neural networks using kronecker product singular value
+       decomposition, ESAIM 2023
+
+    EKFAC matrices can use optional block representations for unsupported layers.
+
+    :param unsupported_layer_representation: A :class:`PBlock` subclass used to
+        represent layers that are not supported by EKFAC. This argument is
+        required when the layer collection contains unsupported layers. Layers
+        supported by EKFAC always use :class:`PBlockEKFAC`.
+    :param strategy: How to compute Kronecker factors. "kfac" is the default
+        strategy from the KFAC/KFE papers. "one_iter_kpsvd" uses one power
+        iteration as described in (2).
+    :type strategy: str
+    """
 
     def __init__(
         self,
@@ -884,29 +902,62 @@ class PMatEKFAC(PMatBlockDiag):
         examples=None,
         eigendecomposition=None,
         strategy="kfac",
+        unsupported_layer_representation=None,
         **kwargs,
     ):
         self._check_data_examples(data, examples)
-        ekfac_layer_ids = set(layer_collection.layers)
-        if isinstance(data, tuple) and len(data) == 2:
-            evecs, diags = data
-            data = {
-                layer_id: (evecs[layer_id], diags[layer_id])
-                for layer_id in layer_collection.layers
-            }
-        self._kfac_coefficients = bool(ekfac_layer_ids) and (
-            data is None
-            or any(
-                not isinstance(data[layer_id], (PBlockEKFAC, tuple))
-                for layer_id in ekfac_layer_ids
-            )
-        )
+        ekfac_layer_types = (LinearLayer, Conv1dLayer, Conv2dLayer, EmbeddingLayer)
+        supported_layer_ids = {
+            layer_id
+            for layer_id, layer in layer_collection.layers.items()
+            if type(layer) in ekfac_layer_types
+        }
+        block_types = {}
+        for layer_id, layer in layer_collection.layers.items():
+            if layer_id in supported_layer_ids:
+                block_types[layer_id] = PBlockEKFAC
+                continue
+            if unsupported_layer_representation is None:
+                raise ValueError(
+                    f"Layer {layer_id!r} ({type(layer).__name__}) does not support "
+                    "EKFAC. Specify a PBlock type for this layer using "
+                    "unsupported_layer_representation."
+                )
+            if not isinstance(unsupported_layer_representation, type) or not issubclass(
+                unsupported_layer_representation, PBlock
+            ):
+                raise TypeError(
+                    "unsupported_layer_representation values must be PBlock subclasses"
+                )
+            block_types[layer_id] = unsupported_layer_representation
+
+        # if data is not None:
+        #     if not isinstance(data, dict):
+        #         raise TypeError("EKFAC data must be a mapping of layer IDs to blocks")
+        #     for layer_id, block in data.items():
+        #         if not isinstance(block, PBlock):
+        #             raise TypeError(
+        #                 f"EKFAC data for layer {layer_id!r} must be a PBlock instance"
+        #             )
+        #         expected_type = block_types[layer_id]
+        #         if not isinstance(block, expected_type):
+        #             raise TypeError(
+        #                 f"EKFAC data for layer {layer_id!r} must be a "
+        #                 f"{expected_type.__name__} instance"
+        #             )
+        # self._kfac_coefficients = bool(supported_layer_ids) and (
+        #     data is None
+        #     or any(
+        #         not isinstance(data[layer_id], PBlockEKFAC)
+        #         for layer_id in supported_layer_ids
+        #     )
+        # )
         super().__init__(
             layer_collection=layer_collection,
             generator=generator,
             data=data,
             examples=examples,
-            block_types={layer_id: PBlockEKFAC for layer_id in layer_collection.layers},
+            block_types=block_types,
             eigendecomposition=eigendecomposition,
             strategy=strategy,
             **kwargs,
@@ -914,11 +965,19 @@ class PMatEKFAC(PMatBlockDiag):
 
     @property
     def evecs(self):
-        return {layer_id: block.evecs for layer_id, block in self.data.items()}
+        return {
+            layer_id: block.evecs
+            for layer_id, block in self.data.items()
+            if isinstance(block, PBlockEKFAC)
+        }
 
     @property
     def diags(self):
-        return {layer_id: block.diag for layer_id, block in self.data.items()}
+        return {
+            layer_id: block.diag
+            for layer_id, block in self.data.items()
+            if isinstance(block, PBlockEKFAC)
+        }
 
     def get_KFE(self, layer_id, split_weight_bias=True):
         return self.data[layer_id].get_KFE(split_weight_bias=split_weight_bias)
@@ -1217,48 +1276,6 @@ class PMatQuasiDiag(PMatBlockDiag):
 
     def solvePFMap(self, x, regul=1e-8, solve="default", **kwargs):
         return PMatAbstract.solvePFMap(self, x, regul=regul, solve=solve, **kwargs)
-
-
-class PMatEKFACBlockDiag(PMatBlockDiag):
-    """A mixed representation where EKFAC-table layers use EKFAC,
-    and other layers use a block-diagonal matrix"""
-
-    def __init__(self, layer_collection, generator, data=None, examples=None, **kwargs):
-        self._check_data_examples(data, examples)
-        ekfac_layer_ids = {
-            layer_id
-            for layer_id, layer in layer_collection.layers.items()
-            if type(layer) in (LinearLayer, Conv1dLayer, Conv2dLayer, EmbeddingLayer)
-        }
-        if isinstance(data, tuple) and len(data) == 2:
-            evecs, diags = data
-            data = {
-                layer_id: (evecs[layer_id], diags[layer_id])
-                for layer_id in ekfac_layer_ids
-            } | {
-                layer_id: data[layer_id]
-                for layer_id in layer_collection.layers
-                if layer_id not in ekfac_layer_ids
-            }
-        block_types = {
-            layer_id: (PBlockEKFAC if layer_id in ekfac_layer_ids else PBlockDense)
-            for layer_id in layer_collection.layers
-        }
-        self._kfac_coefficients = bool(ekfac_layer_ids) and (
-            data is None
-            or any(
-                not isinstance(data[layer_id], (PBlockEKFAC, tuple))
-                for layer_id in ekfac_layer_ids
-            )
-        )
-        super().__init__(
-            layer_collection=layer_collection,
-            generator=generator,
-            data=data,
-            examples=examples,
-            block_types=block_types,
-            **kwargs,
-        )
 
 
 class PMatEye(PMatAbstract):

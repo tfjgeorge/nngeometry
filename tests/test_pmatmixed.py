@@ -6,10 +6,16 @@ from tasks import device, get_conv_bn_task
 from torch.utils.data import DataLoader
 
 from nngeometry.backend import TorchHooksJacobianBackend
-from nngeometry.layercollection import Conv2dLayer, LayerCollection, LinearLayer
+from nngeometry.layercollection import (
+    BatchNorm1dLayer,
+    BatchNorm2dLayer,
+    Conv2dLayer,
+    LayerCollection,
+    LinearLayer,
+)
 from nngeometry.metrics import FIM
 from nngeometry.object.map import PFMapDense, random_pfmap
-from nngeometry.object.pspace import PMatBlockDiag, PMatEKFACBlockDiag
+from nngeometry.object.pspace import PMatBlockDiag, PMatEKFAC
 from nngeometry.object.pspace.pblocks import PBlockDense, PBlockEKFAC
 from nngeometry.object.vector import random_pvector
 
@@ -25,20 +31,32 @@ def test_pmatmixed_ekfac_uses_single_loader_pass():
     counting_loader = CountingDataLoader(loader.dataset, batch_size=loader.batch_size)
     generator = TorchHooksJacobianBackend(model=model, function=function)
 
-    matrix = PMatEKFACBlockDiag(
-        layer_collection=lc, generator=generator, examples=counting_loader
+    matrix = PMatEKFAC(
+        layer_collection=lc,
+        generator=generator,
+        examples=counting_loader,
+        unsupported_layer_representation=PBlockDense,
     )
 
     assert counting_loader.iterations == 1
     assert any(isinstance(block, PBlockEKFAC) for block in matrix.data.values())
     assert any(isinstance(block, PBlockDense) for block in matrix.data.values())
+    assert set(matrix.evecs) == {
+        layer_id
+        for layer_id, block in matrix.data.items()
+        if isinstance(block, PBlockEKFAC)
+    }
+    assert set(matrix.diags) == set(matrix.evecs)
 
 
 def test_pmatmixed_ekfac_operation_hook_checks_diag_update():
     loader, lc, _, model, function = get_conv_bn_task()
     generator = TorchHooksJacobianBackend(model=model, function=function)
-    matrix = PMatEKFACBlockDiag(
-        layer_collection=lc, generator=generator, examples=loader
+    matrix = PMatEKFAC(
+        layer_collection=lc,
+        generator=generator,
+        examples=loader,
+        unsupported_layer_representation=PBlockDense,
     )
     assert callable(matrix.update_diag)
 
@@ -59,13 +77,25 @@ def test_blockdiag_without_ekfac_has_no_update_diag():
     assert not hasattr(matrix, "update_diag")
 
 
+def test_pmat_ekfac_requires_fallback_for_unsupported_layers():
+    loader, lc, _, model, function = get_conv_bn_task()
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+
+    message = r"does not support EKFAC.*unsupported_layer_representation"
+    with pytest.raises(ValueError, match=message):
+        PMatEKFAC(layer_collection=lc, generator=generator, examples=loader)
+
+
 def test_pmatmixed_ekfac():
     for get_task in [get_conv_bn_task]:
         for i in range(2):
             loader, lc, parameters, model, function = get_task()
 
             pmat_mixed = FIM(
-                model=model, loader=loader, representation=PMatEKFACBlockDiag
+                model=model,
+                loader=loader,
+                representation=PMatEKFAC,
+                unsupported_layer_representation=PBlockDense,
             )
             assert isinstance(pmat_mixed, PMatBlockDiag)
             assert any(
@@ -169,7 +199,7 @@ def test_pmatmixed_onlyekfac():
             pmat_mixed = FIM(
                 model=model,
                 loader=loader,
-                representation=PMatEKFACBlockDiag,
+                representation=PMatEKFAC,
                 layer_collection=lc_restricted,
             )
             v = random_pvector(lc_restricted)
