@@ -20,7 +20,7 @@ from nngeometry.object.pspace import (
     PMatKFAC,
     PMatQuasiDiag,
 )
-from nngeometry.object.pspace.pblocks import (
+from nngeometry.object.pspace.pblockdiag import (
     PBlockDense,
     PBlockEKFAC,
     PBlockKFAC,
@@ -104,28 +104,28 @@ def test_dense():
         )
 
 
-def test_blocks():
+def test_blockdiag():
     for get_task in nonlinear_tasks:
         loader, lc, parameters, model1, function1 = get_task()
         _, _, _, model2, function2 = get_task()
 
         generator1 = TorchHooksJacobianBackend(model=model1, function=function1)
         generator2 = TorchHooksJacobianBackend(model=model2, function=function2)
-        M_blocks1 = PMatBlockDiag(
+        M_blockdiag1 = PMatBlockDiag(
             generator=generator1, examples=loader, layer_collection=lc
         )
-        M_blocks2 = PMatBlockDiag(
+        M_blockdiag2 = PMatBlockDiag(
             generator=generator2, examples=loader, layer_collection=lc
         )
 
-        prod = M_blocks1.mm(M_blocks2)
+        prod = M_blockdiag1.mm(M_blockdiag2)
 
-        M_blocks1_tensor = M_blocks1.to_torch()
-        M_blocks2_tensor = M_blocks2.to_torch()
+        M_blockdiag1_tensor = M_blockdiag1.to_torch()
+        M_blockdiag2_tensor = M_blockdiag2.to_torch()
 
         prod_tensor = prod.to_torch()
 
-        check_tensors(torch.mm(M_blocks1_tensor, M_blocks2_tensor), prod_tensor)
+        check_tensors(torch.mm(M_blockdiag1_tensor, M_blockdiag2_tensor), prod_tensor)
 
 
 def test_blockdiag_arithmetic_preserves_block_representation():
@@ -136,9 +136,7 @@ def test_blockdiag_arithmetic_preserves_block_representation():
         (PMatEKFAC, PBlockEKFAC),
         (PMatQuasiDiag, PBlockQuasiDiag),
     ):
-        matrix = matrix_type(
-            generator=generator, examples=loader, layer_collection=lc
-        )
+        matrix = matrix_type(generator=generator, examples=loader, layer_collection=lc)
         if isinstance(matrix, PMatEKFAC):
             matrix.update_diag(loader)
         dense = matrix.to_torch()
@@ -154,34 +152,30 @@ def test_blockdiag_arithmetic_preserves_block_representation():
         torch.testing.assert_close(scaled.to_torch(), 2 * dense)
 
 
-def test_blocks_dense_operations():
+def test_blockdiag_dense_operations():
     loader, lc, _, model, function = get_linear_3d_task()
     generator = TorchHooksJacobianBackend(model=model, function=function)
-    blocks = PMatBlockDiag(
-        generator=generator, examples=loader, layer_collection=lc
-    )
-    other = PMatBlockDiag(generator=generator, data=blocks.data, layer_collection=lc)
+    blockdiag = PMatBlockDiag(generator=generator, examples=loader, layer_collection=lc)
+    other = PMatBlockDiag(generator=generator, data=blockdiag.data, layer_collection=lc)
     vector = random_pvector(layer_collection=lc)
     pfmap = random_pfmap(layer_collection=lc, output_size=(2, 3))
 
-    assert all(isinstance(block, PBlockDense) for block in blocks.data.values())
-    dense = blocks.to_torch()
-    torch.testing.assert_close(blocks.trace(), torch.trace(dense))
+    assert all(isinstance(block, PBlockDense) for block in blockdiag.data.values())
+    dense = blockdiag.to_torch()
+    torch.testing.assert_close(blockdiag.trace(), torch.trace(dense))
     with pytest.warns(DeprecationWarning):
-        torch.testing.assert_close(blocks.frobenius_norm(), torch.linalg.norm(dense))
-    torch.testing.assert_close(blocks.get_diag(), torch.diag(dense))
-    assert blocks.get_device() == dense.device
-    assert blocks.size() == dense.shape
-    assert blocks.size(0) == dense.size(0)
+        torch.testing.assert_close(blockdiag.frobenius_norm(), torch.linalg.norm(dense))
+    torch.testing.assert_close(blockdiag.get_diag(), torch.diag(dense))
+    assert blockdiag.get_device() == dense.device
+    assert blockdiag.size() == dense.shape
+    assert blockdiag.size(0) == dense.size(0)
     for layer_id, layer in lc.layers.items():
         start = lc.p_pos[layer_id]
         reference_block = dense[
             start : start + layer.numel(), start : start + layer.numel()
         ]
-        torch.testing.assert_close(
-            blocks.get_block_torch(layer_id), reference_block
-        )
-        block = blocks.data[layer_id]
+        torch.testing.assert_close(blockdiag.get_block_torch(layer_id), reference_block)
+        block = blockdiag.data[layer_id]
         torch.testing.assert_close(block.to_torch(), reference_block)
         torch.testing.assert_close(block.trace(), torch.trace(reference_block))
         torch.testing.assert_close(block.get_diag(), torch.diag(reference_block))
@@ -218,74 +212,65 @@ def test_blocks_dense_operations():
             block.inv(1e-3).to_torch(),
             torch.linalg.inv(regularized_block),
         )
-        torch.testing.assert_close(
-            (block + block).to_torch(), 2 * reference_block
-        )
+        torch.testing.assert_close((block + block).to_torch(), 2 * reference_block)
         torch.testing.assert_close(
             (block - block).to_torch(), torch.zeros_like(reference_block)
         )
-        torch.testing.assert_close(
-            (2.5 * block).to_torch(), 2.5 * reference_block
-        )
+        torch.testing.assert_close((2.5 * block).to_torch(), 2.5 * reference_block)
 
     for order in (None, "fro", 2, -2):
         torch.testing.assert_close(
-            blocks.norm(order), torch.linalg.norm(dense, ord=order)
+            blockdiag.norm(order), torch.linalg.norm(dense, ord=order)
         )
     torch.testing.assert_close(
-        blocks.mv(vector).to_torch(), torch.mv(dense, vector.to_torch())
+        blockdiag.mv(vector).to_torch(), torch.mv(dense, vector.to_torch())
     )
     torch.testing.assert_close(
-        (blocks @ vector).to_torch(), torch.mv(dense, vector.to_torch())
+        (blockdiag @ vector).to_torch(), torch.mv(dense, vector.to_torch())
     )
     torch.testing.assert_close(
-        blocks.vTMv(vector),
+        blockdiag.vTMv(vector),
         torch.dot(vector.to_torch(), torch.mv(dense, vector.to_torch())),
     )
     regularized = dense + 1e-3 * torch.eye(
         dense.size(0), device=dense.device, dtype=dense.dtype
     )
     torch.testing.assert_close(
-        blocks.solve(vector, regul=1e-3).to_torch(),
+        blockdiag.solve(vector, regul=1e-3).to_torch(),
         torch.linalg.solve(regularized, vector.to_torch()),
     )
     torch.testing.assert_close(
-        blocks.solve(pfmap, regul=1e-3).to_torch(),
+        blockdiag.solve(pfmap, regul=1e-3).to_torch(),
         torch.linalg.solve(
             regularized, pfmap.to_torch().reshape(-1, dense.size(0)).T
-        )
-        .T.reshape_as(pfmap.to_torch()),
+        ).T.reshape_as(pfmap.to_torch()),
     )
     torch.testing.assert_close(
-        blocks.inv(1e-3).to_torch(), torch.linalg.inv(regularized)
+        blockdiag.inv(1e-3).to_torch(), torch.linalg.inv(regularized)
     )
-    torch.testing.assert_close((blocks + other).to_torch(), 2 * dense)
+    torch.testing.assert_close((blockdiag + other).to_torch(), 2 * dense)
+    torch.testing.assert_close((blockdiag - other).to_torch(), torch.zeros_like(dense))
+    torch.testing.assert_close((2.5 * blockdiag).to_torch(), 2.5 * dense)
+    torch.testing.assert_close(blockdiag.mm(other).to_torch(), torch.mm(dense, dense))
     torch.testing.assert_close(
-        (blocks - other).to_torch(), torch.zeros_like(dense)
-    )
-    torch.testing.assert_close((2.5 * blocks).to_torch(), 2.5 * dense)
-    torch.testing.assert_close(
-        blocks.mm(other).to_torch(), torch.mm(dense, dense)
-    )
-    torch.testing.assert_close(
-        blocks.mmap(pfmap).to_torch(),
+        blockdiag.mmap(pfmap).to_torch(),
         torch.matmul(pfmap.to_torch(), dense),
     )
     torch.testing.assert_close(
-        (blocks @ pfmap.adjoint()).adjoint().to_torch(),
+        (blockdiag @ pfmap.adjoint()).adjoint().to_torch(),
         torch.matmul(pfmap.to_torch(), dense),
     )
     explicit_quadratic = torch.einsum(
         "...i,ij,...j->...", pfmap.to_torch(), dense, pfmap.to_torch()
     )
     torch.testing.assert_close(
-        blocks.mapTMmap(pfmap, reduction="diag"), explicit_quadratic
+        blockdiag.mapTMmap(pfmap, reduction="diag"), explicit_quadratic
     )
     torch.testing.assert_close(
-        blocks.mapTMmap(pfmap, reduction="sum"), explicit_quadratic.sum(dim=0)
+        blockdiag.mapTMmap(pfmap, reduction="sum"), explicit_quadratic.sum(dim=0)
     )
-    restored = pickle.loads(pickle.dumps(blocks))
-    torch.testing.assert_close(restored.to_torch(), blocks.to_torch())
+    restored = pickle.loads(pickle.dumps(blockdiag))
+    torch.testing.assert_close(restored.to_torch(), blockdiag.to_torch())
 
 
 def test_pfmap():

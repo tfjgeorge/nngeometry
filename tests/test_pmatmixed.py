@@ -31,7 +31,7 @@ def test_pmatmixed_ekfac_uses_single_loader_pass():
     counting_loader = CountingDataLoader(loader.dataset, batch_size=loader.batch_size)
     generator = TorchHooksJacobianBackend(model=model, function=function)
 
-    matrix = PMatEKFAC(
+    pmat = PMatEKFAC(
         layer_collection=lc,
         generator=generator,
         examples=counting_loader,
@@ -39,42 +39,42 @@ def test_pmatmixed_ekfac_uses_single_loader_pass():
     )
 
     assert counting_loader.iterations == 1
-    assert any(isinstance(block, PBlockEKFAC) for block in matrix.data.values())
-    assert any(isinstance(block, PBlockDense) for block in matrix.data.values())
-    assert set(matrix.evecs) == {
+    assert any(isinstance(block, PBlockEKFAC) for block in pmat.data.values())
+    assert any(isinstance(block, PBlockDense) for block in pmat.data.values())
+    assert set(pmat.evecs) == {
         layer_id
-        for layer_id, block in matrix.data.items()
+        for layer_id, block in pmat.data.items()
         if isinstance(block, PBlockEKFAC)
     }
-    assert set(matrix.diags) == set(matrix.evecs)
+    assert set(pmat.diags) == set(pmat.evecs)
 
 
 def test_pmatmixed_ekfac_operation_hook_checks_diag_update():
     loader, lc, _, model, function = get_conv_bn_task()
     generator = TorchHooksJacobianBackend(model=model, function=function)
-    matrix = PMatEKFAC(
+    pmat = PMatEKFAC(
         layer_collection=lc,
         generator=generator,
         examples=loader,
         unsupported_layer_representation=PBlockDense,
     )
-    assert callable(matrix.update_diag)
+    assert callable(pmat.update_diag)
 
     with pytest.warns(UserWarning, match=r"call \.update_diag"):
-        matrix.trace()
+        pmat.trace()
 
-    matrix.update_diag(loader)
+    pmat.update_diag(loader)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        matrix.trace()
+        pmat.trace()
 
 
 def test_blockdiag_without_ekfac_has_no_update_diag():
     loader, lc, _, model, function = get_conv_bn_task()
     generator = TorchHooksJacobianBackend(model=model, function=function)
-    matrix = PMatBlockDiag(layer_collection=lc, generator=generator, examples=loader)
+    pmat = PMatBlockDiag(layer_collection=lc, generator=generator, examples=loader)
 
-    assert not hasattr(matrix, "update_diag")
+    assert not hasattr(pmat, "update_diag")
 
 
 def test_pmat_ekfac_requires_fallback_for_unsupported_layers():
