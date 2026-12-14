@@ -380,7 +380,7 @@ class PBlockKFAC(PBlock):
 
     def __add__(self, other):
         if not isinstance(other, PBlockKFAC):
-            return NotImplemented
+            return NotImplementedError
         if torch.equal(self.a, other.a):
             return PBlockKFAC((self.a, self.g + other.g), layer=self.layer)
         if torch.equal(self.g, other.g):
@@ -391,7 +391,7 @@ class PBlockKFAC(PBlock):
 
     def __sub__(self, other):
         if not isinstance(other, PBlockKFAC):
-            return NotImplemented
+            return NotImplementedError
         if torch.equal(self.a, other.a):
             return PBlockKFAC((self.a, self.g - other.g), layer=self.layer)
         if torch.equal(self.g, other.g):
@@ -611,7 +611,7 @@ class PBlockEKFAC(PBlock):
 
     def __add__(self, other):
         if not isinstance(other, PBlockEKFAC):
-            return NotImplemented
+            return NotImplementedError
         same_basis = all(
             torch.equal(left, right) for left, right in zip(self.evecs, other.evecs)
         )
@@ -623,7 +623,7 @@ class PBlockEKFAC(PBlock):
 
     def __sub__(self, other):
         if not isinstance(other, PBlockEKFAC):
-            return NotImplemented
+            return NotImplementedError
         same_basis = all(
             torch.equal(left, right) for left, right in zip(self.evecs, other.evecs)
         )
@@ -687,7 +687,7 @@ class PBlockQuasiDiag(PBlock):
 
     def __add__(self, other):
         if not isinstance(other, PBlockQuasiDiag):
-            return NotImplemented
+            return NotImplementedError
         cross = (
             None
             if self.cross is None and other.cross is None
@@ -698,7 +698,7 @@ class PBlockQuasiDiag(PBlock):
 
     def __sub__(self, other):
         if not isinstance(other, PBlockQuasiDiag):
-            return NotImplemented
+            return NotImplementedError
         cross = (
             None
             if self.cross is None and other.cross is None
