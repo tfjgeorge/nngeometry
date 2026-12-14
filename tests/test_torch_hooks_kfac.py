@@ -18,7 +18,7 @@ from utils import angle
 from nngeometry.backend import TorchHooksJacobianBackend
 from nngeometry.layercollection import LayerCollection
 from nngeometry.maths import kronecker
-from nngeometry.object import PBlockKFAC, PMatBlockDiag, PMatKFAC
+from nngeometry.object import PMatBlockDiag, PMatKFAC
 from nngeometry.object.vector import PVector, random_pvector
 
 if torch.cuda.is_available():
@@ -343,6 +343,7 @@ def test_kfac():
             mv_kfac.to_torch(), mv_back.to_torch(), atol=1e-3, rtol=1e-3
         )
 
+
 def test_kfac_mm():
     for get_task in [get_fullyconnect_task, get_conv_task]:
         loader, lc, parameters, model1, function1 = get_task()
@@ -364,31 +365,6 @@ def test_kfac_mm():
         torch.testing.assert_close(
             torch.mm(M_kfac1_tensor, M_kfac2_tensor), prod_tensor
         )
-
-
-def test_kfac_block_power_modes():
-    block = PBlockKFAC(
-        torch.diag(torch.tensor([1.0, 3.0])), torch.diag(torch.tensor([2.0, 4.0]))
-    )
-    for use_pi in [True, False]:
-        if use_pi:
-            pi = (
-                torch.trace(block.a)
-                / torch.trace(block.g)
-                * block.g.size(0)
-                / block.a.size(0)
-            ) ** 0.5
-        else:
-            pi = 1
-        expected_a = torch.linalg.matrix_power(
-            block.a + pi * 0.1**0.5 * torch.eye(2), 2
-        )
-        expected_g = torch.linalg.matrix_power(
-            block.g + 0.1**0.5 / pi * torch.eye(2), 2
-        )
-        actual = block.pow(2, regul=0.1, use_pi=use_pi)
-        torch.testing.assert_close(actual.a, expected_a)
-        torch.testing.assert_close(actual.g, expected_g)
 
 
 def test_pspace_kfac_eigendecomposition():

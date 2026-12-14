@@ -10,14 +10,9 @@ class PBlock(ABC):
 
     backend_representation = "abstract"
 
-    def __init__(self, layer):
+    @abstractmethod
+    def __init__(self, data, layer):
         self.layer = layer
-
-    @classmethod
-    def from_data(cls, data, layer, **kwargs):
-        if isinstance(data, tuple):
-            return cls(*data, layer=layer)
-        return cls(data, layer=layer)
 
     @abstractmethod
     def to_torch(self):
@@ -39,6 +34,7 @@ class PBlock(ABC):
     def get_device(self):
         raise NotImplementedError
 
+    @abstractmethod
     def mv(self, vector):
         raise NotImplementedError
 
@@ -87,13 +83,9 @@ class PBlockDense(PBlock):
 
     backend_representation = "dense"
 
-    @classmethod
-    def from_data(cls, data, layer, **kwargs):
-        return cls(data.data if isinstance(data, cls) else data, layer=layer)
-
-    def __init__(self, data, layer=None):
-        super().__init__(layer=layer)
-        self.data = data
+    def __init__(self, data, layer, **kwargs):
+        super().__init__(data, layer=layer)
+        self.data = data.data if isinstance(data, PBlockDense) else data
 
     def to_torch(self, split_weight_bias=True):
         return self.data
@@ -195,14 +187,9 @@ class PBlockKFAC(PBlock):
 
     backend_representation = "kfac"
 
-    @classmethod
-    def from_data(cls, data, layer, **kwargs):
-        if isinstance(data, cls):
-            data = tuple(data)
-        return cls(*data, layer=layer)
-
-    def __init__(self, a, g, layer=None):
-        super().__init__(layer=layer)
+    def __init__(self, data, layer, **kwargs):
+        a, g = tuple(data)
+        super().__init__(data, layer=layer)
         self.a = a
         self.g = g
 
@@ -348,7 +335,7 @@ class PBlockKFAC(PBlock):
             / pi
             * torch.eye(self.g.size(0), device=self.g.device, dtype=self.g.dtype)
         )
-        return PBlockKFAC(inv_a, inv_g, layer=self.layer)
+        return PBlockKFAC((inv_a, inv_g), layer=self.layer)
 
     def pow(self, power, regul=1e-8, use_pi=True):
         if use_pi:
@@ -374,16 +361,16 @@ class PBlockKFAC(PBlock):
             * torch.eye(self.g.size(0), device=self.g.device, dtype=self.g.dtype),
             power,
         )
-        return PBlockKFAC(pow_a, pow_g, layer=self.layer)
+        return PBlockKFAC((pow_a, pow_g), layer=self.layer)
 
     def mm(self, other):
         return PBlockKFAC(
-            torch.mm(self.a, other.a), torch.mm(self.g, other.g), layer=self.layer
+            (torch.mm(self.a, other.a), torch.mm(self.g, other.g)), layer=self.layer
         )
 
     def __rmul__(self, value):
         scale = value**0.5
-        return PBlockKFAC(scale * self.a, scale * self.g, layer=self.layer)
+        return PBlockKFAC((scale * self.a, scale * self.g), layer=self.layer)
 
     def compute_eigendecomposition(self, impl="eigh"):
         if impl != "eigh":
@@ -399,27 +386,25 @@ class PBlockEKFAC(PBlock):
 
     backend_representation = "kfac"
 
-    @classmethod
-    def from_data(
-        cls, data, layer, from_backend=False, eigendecomposition=None, **kwargs
+    def __init__(
+        self,
+        data,
+        layer,
+        from_backend=False,
+        eigendecomposition=None,
+        **kwargs,
     ):
-        if isinstance(data, cls):
-            data = tuple(data)
-        if from_backend and isinstance(data, PBlockKFAC):
-            data = tuple(data)
+        evecs, diag = tuple(data)
         if from_backend:
             if eigendecomposition is None:
                 eigendecomposition = torch.linalg.eigh
-            a, g = data
+            a, g = evecs, diag
             evals_a, evecs_a = eigendecomposition(a)
             evals_g, evecs_g = eigendecomposition(g)
             diag = evals_a[:, None] * evals_g[None, :]
             diag = diag if layer.transposed else diag.t()
-            return cls((evecs_a, evecs_g), diag, layer=layer)
-        return cls(*data, layer=layer)
-
-    def __init__(self, evecs, diag, layer=None):
-        super().__init__(layer=layer)
+            evecs = (evecs_a, evecs_g)
+        super().__init__((evecs, diag), layer=layer)
         self.evecs = evecs
         self.diag = diag
 
@@ -539,7 +524,7 @@ class PBlockEKFAC(PBlock):
             diag = torch.where(self.diag <= regul, 0, self.diag**power)
         else:
             raise NotImplementedError
-        return PBlockEKFAC(self.evecs, diag, layer=self.layer)
+        return PBlockEKFAC((self.evecs, diag), layer=self.layer)
 
     def mapTMmap(self, values, reduction="sum"):
         layer = self.layer
@@ -581,8 +566,9 @@ class PBlockQuasiDiag(PBlock):
 
     backend_representation = "quasidiag"
 
-    def __init__(self, diag, cross, layer=None):
-        super().__init__(layer=layer)
+    def __init__(self, data, layer, **kwargs):
+        diag, cross = tuple(data)
+        super().__init__(data, layer=layer)
         self.diag = diag
         self.cross = cross
 
@@ -695,7 +681,7 @@ class PBlockQuasiDiag(PBlock):
 
     def inv(self, regul=1e-8):
         if self.cross is None:
-            return PBlockQuasiDiag(1 / (self.diag + regul), None, layer=self.layer)
+            return PBlockQuasiDiag((1 / (self.diag + regul), None), layer=self.layer)
 
         layer = self.layer
         weight_size = layer.weight.numel()
@@ -708,7 +694,9 @@ class PBlockQuasiDiag(PBlock):
         inv_cross = -cross / weight_diag / schur[:, None]
         inv_bias_diag = 1 / schur
         diag = torch.cat([inv_weight_diag.reshape(-1), inv_bias_diag])
-        return PBlockQuasiDiag(diag, inv_cross.reshape_as(self.cross), layer=self.layer)
+        return PBlockQuasiDiag(
+            (diag, inv_cross.reshape_as(self.cross)), layer=self.layer
+        )
 
     def __iter__(self):
         return iter((self.diag, self.cross))

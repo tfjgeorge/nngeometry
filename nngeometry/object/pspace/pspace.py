@@ -572,7 +572,7 @@ class PMatBlockDiag(PMatAbstract):
             layer_id: (
                 block
                 if isinstance(block, PBlock) and block.layer is not None
-                else block_types[layer_id].from_data(
+                else block_types[layer_id](
                     block,
                     layer=layer_collection.layers[layer_id],
                     from_backend=from_backend,
@@ -762,8 +762,7 @@ class PMatBlockDiag(PMatAbstract):
         for layer_id, block in self.data.items():
             if isinstance(block, PBlockEKFAC):
                 data[layer_id] = PBlockEKFAC(
-                    block.evecs,
-                    value * block.diag,
+                    (block.evecs, value * block.diag),
                     layer=self.layer_collection.layers[layer_id],
                 )
             elif isinstance(block, PBlockKFAC):
@@ -850,8 +849,7 @@ class PMatBlockDiag(PMatAbstract):
         )
         for layer_id in layer_ids:
             self.data[layer_id] = PBlockEKFAC(
-                evecs[layer_id],
-                diags[layer_id],
+                (evecs[layer_id], diags[layer_id]),
                 layer=self.layer_collection.layers[layer_id],
             )
         self._kfac_coefficients = False
@@ -914,9 +912,7 @@ class PMatKFAC(PMatBlockDiag):
             layer_collection=self.layer_collection,
         )
         self.data = {
-            layer_id: PBlockKFAC(
-                *block, layer=self.layer_collection.layers[layer_id]
-            )
+            layer_id: PBlockKFAC(block, layer=self.layer_collection.layers[layer_id])
             for layer_id, block in self.data.items()
         }
 
