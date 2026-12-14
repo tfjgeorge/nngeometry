@@ -42,8 +42,38 @@ class PBlock(ABC):
     def mv(self, vector):
         raise NotImplementedError
 
-    def solve(self, vector, regul=1e-8, solve="solve"):
+    @abstractmethod
+    def solvePVec(self, vector, regul=1e-8, solve="solve"):
         raise NotImplementedError
+
+    def solvePFMap(self, values, regul=1e-8, solve="solve", **kwargs):
+        weight_shape = self.layer.weight.size
+        leading_shape = values[0].shape[: -len(weight_shape)]
+        flattened_weight = values[0].reshape(-1, *weight_shape)
+        flattened_bias = (
+            values[1].reshape(-1, *self.layer.bias.size)
+            if self.layer.has_bias()
+            else None
+        )
+        solutions = [
+            self.solvePVec(
+                (
+                    (weight_part,)
+                    if flattened_bias is None
+                    else (weight_part, flattened_bias[index])
+                ),
+                regul=regul,
+                solve=solve,
+                **kwargs,
+            )
+            for index, weight_part in enumerate(flattened_weight)
+        ]
+        return tuple(
+            torch.stack([solution[index] for solution in solutions]).reshape(
+                *leading_shape, *solutions[0][index].shape
+            )
+            for index in range(len(solutions[0]))
+        )
 
     def inv(self, regul=1e-8):
         raise NotImplementedError
@@ -99,7 +129,7 @@ class PBlockDense(PBlock):
         values = torch.cat([part.reshape(-1) for part in vector])
         return torch.dot(torch.mv(self.data, values), values)
 
-    def solve(self, vector, regul=1e-8, solve="solve"):
+    def solvePVec(self, vector, regul=1e-8, solve="solve"):
         if callable(solve):
             solve_fn = solve
         elif solve in ("solve", "default"):
@@ -109,26 +139,25 @@ class PBlockDense(PBlock):
         regularized = self.data + regul * torch.eye(
             self.data.size(0), device=self.data.device, dtype=self.data.dtype
         )
-        layer = self.layer
-        if layer is not None and isinstance(vector, (tuple, list)):
+        if isinstance(vector, (tuple, list)):
             weight = vector[0]
-            weight_shape = layer.weight.size
+            weight_shape = self.layer.weight.size
             leading_shape = weight.shape[: -len(weight_shape)]
-            values = weight.reshape(-1, layer.weight.numel())
-            if layer.has_bias():
+            values = weight.reshape(-1, self.layer.weight.numel())
+            if self.layer.has_bias():
                 bias = vector[1]
                 values = torch.cat(
-                    [values, bias.reshape(-1, layer.bias.numel())], dim=1
+                    [values, bias.reshape(-1, self.layer.bias.numel())], dim=1
                 )
             solution = solve_fn(regularized, values.t()).t()
-            weight_solution = solution[:, : layer.weight.numel()].reshape(
+            weight_solution = solution[:, : self.layer.weight.numel()].reshape(
                 *leading_shape, *weight_shape
             )
             result = (weight_solution,)
-            if layer.has_bias():
+            if self.layer.has_bias():
                 result += (
-                    solution[:, layer.weight.numel() :].reshape(
-                        *leading_shape, *layer.bias.size
+                    solution[:, self.layer.weight.numel() :].reshape(
+                        *leading_shape, *self.layer.bias.size
                     ),
                 )
             return result
@@ -254,7 +283,7 @@ class PBlockKFAC(PBlock):
             return result[:, :-1].contiguous().view(*shape), result[:, -1].contiguous()
         return (result.view(*shape),)
 
-    def solve(self, vector, regul=1e-8, solve="default", use_pi=True):
+    def solvePVec(self, vector, regul=1e-8, solve="default", use_pi=True):
         layer = self.layer
         if solve not in ("default", "solve"):
             raise NotImplementedError
@@ -272,34 +301,7 @@ class PBlockKFAC(PBlock):
         )
 
         weight = vector[0]
-        shape = weight.size()
         weight_shape = layer.weight.size
-        if weight.dim() > len(weight_shape):
-            leading_shape = shape[: -len(weight_shape)]
-            flattened_weight = weight.reshape(-1, *weight_shape)
-            flattened_bias = (
-                vector[1].reshape(-1, *layer.bias.size) if layer.has_bias() else None
-            )
-            solutions = [
-                self.solve(
-                    (
-                        (weight_part,)
-                        if flattened_bias is None
-                        else (weight_part, flattened_bias[index])
-                    ),
-                    regul=regul,
-                    solve=solve,
-                    use_pi=use_pi,
-                )
-                for index, weight_part in enumerate(flattened_weight)
-            ]
-            return tuple(
-                torch.stack([solution[index] for solution in solutions]).reshape(
-                    *leading_shape, *solutions[0][index].shape
-                )
-                for index in range(len(solutions[0]))
-            )
-
         values = weight.reshape(weight.shape[0], -1)
         if layer.has_bias():
             values = torch.cat([values, vector[1].unsqueeze(1)], dim=1)
@@ -482,7 +484,7 @@ class PBlockEKFAC(PBlock):
         projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
         return torch.sum(projected.square() * self.diag.reshape(projected.size()))
 
-    def solve(self, vector, regul=1e-8, solve="default"):
+    def solvePVec(self, vector, regul=1e-8, solve="default"):
         layer = self.layer
         if solve not in ("default", "lstsq"):
             raise NotImplementedError
@@ -662,7 +664,7 @@ class PBlockQuasiDiag(PBlock):
         result += torch.dot(mv_weight, weight.reshape(-1))
         return result
 
-    def solve(self, vector, regul=1e-8, solve="default"):
+    def solvePVec(self, vector, regul=1e-8, solve="default"):
         layer = self.layer
         if solve not in ("default", "solve"):
             raise NotImplementedError

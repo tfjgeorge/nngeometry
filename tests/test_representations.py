@@ -169,11 +169,11 @@ def test_blocks_dense_operations():
             dtype=reference_block.dtype,
         )
         torch.testing.assert_close(
-            block.solve(block_vector, regul=1e-3),
+            block.solvePVec(block_vector, regul=1e-3),
             torch.linalg.solve(regularized_block, block_vector),
         )
         torch.testing.assert_close(
-            block.solve(block_vector, regul=1e-3, solve=torch.linalg.solve),
+            block.solvePVec(block_vector, regul=1e-3, solve=torch.linalg.solve),
             torch.linalg.solve(regularized_block, block_vector),
         )
         torch.testing.assert_close(

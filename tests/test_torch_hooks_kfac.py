@@ -343,7 +343,6 @@ def test_kfac():
             mv_kfac.to_torch(), mv_back.to_torch(), atol=1e-3, rtol=1e-3
         )
 
-
 def test_kfac_mm():
     for get_task in [get_fullyconnect_task, get_conv_task]:
         loader, lc, parameters, model1, function1 = get_task()

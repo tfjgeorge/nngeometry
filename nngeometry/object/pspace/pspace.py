@@ -663,82 +663,27 @@ class PMatBlockDiag(PMatAbstract):
             out_dict[layer_id] = self.data[layer_id].mv(values)
         return PVector(layer_collection=layer_collection, dict_repr=out_dict)
 
-    def solve_block(self, d, layer_id, regul, solve, **kwargs):
-        block = self.data[layer_id]
-        solve = "default" if solve == "solve" else solve
-        return block.solve(d, regul=regul, solve=solve, **kwargs)
-
     def solvePVec(self, x, regul=1e-8, solve="solve", **kwargs):
         out_dict = {}
         layer_collection = self.layer_collection.merge(x.layer_collection)
         for layer_id in layer_collection.layers:
             values = x.to_torch_layer(layer_id)
-            out_dict[layer_id] = self.solve_block(
-                values, layer_id, regul=regul, solve=solve, **kwargs
+            block = self.data[layer_id]
+            block_solve = "default" if solve == "solve" else solve
+            out_dict[layer_id] = block.solvePVec(
+                values, regul=regul, solve=block_solve, **kwargs
             )
         return PVector(layer_collection=layer_collection, dict_repr=out_dict)
 
     def solvePFMap(self, x, regul=1e-8, solve="solve", **kwargs):
-        if any(isinstance(block, PBlockEKFAC) for block in self.data.values()):
-            out_dict = {}
-            layer_collection = self.layer_collection.merge(x.layer_collection)
-            for layer_id, layer, values in x.iter_by_layer():
-                block = self.data[layer_id]
-                if isinstance(block, PBlockEKFAC):
-                    out_dict[layer_id] = block.solvePFMap(
-                        values, regul=regul, solve=solve
-                    )
-                else:
-                    output_size, batch_size = values[0].shape[:2]
-                    vectors = [
-                        part.reshape(output_size * batch_size, -1) for part in values
-                    ]
-                    flat = torch.cat(vectors, dim=-1)
-                    dense_block = block.to_torch()
-                    if callable(solve):
-                        solve_fn = solve
-                    elif solve in ("default", "solve"):
-                        solve_fn = torch.linalg.solve
-                    else:
-                        raise NotImplementedError
-                    solved = solve_fn(
-                        dense_block
-                        + regul
-                        * torch.eye(
-                            dense_block.size(0),
-                            device=dense_block.device,
-                            dtype=dense_block.dtype,
-                        ),
-                        flat.t(),
-                    ).t()
-                    weight_size = layer.weight.numel()
-                    result = (
-                        solved[:, :weight_size].reshape(
-                            output_size, batch_size, *layer.weight.size
-                        ),
-                    )
-                    if layer.has_bias():
-                        result += (
-                            solved[:, weight_size:].reshape(
-                                output_size, batch_size, *layer.bias.size
-                            ),
-                        )
-                    out_dict[layer_id] = result
-            return PFMapDense.from_dict(
-                generator=self.generator,
-                data_dict=out_dict,
-                layer_collection=layer_collection,
-            )
         out_dict = {}
         layer_collection = self.layer_collection.merge(x.layer_collection)
         for layer_id in layer_collection.layers:
             values = x.to_torch_layer(layer_id)
-            output_size, batch_size, *_ = values[0].size()
-            out_dict[layer_id] = tuple(
-                part.view(output_size, batch_size, -1)
-                for part in self.solve_block(
-                    values, layer_id, regul=regul, solve=solve, **kwargs
-                )
+            block = self.data[layer_id]
+            block_solve = "default" if solve == "solve" else solve
+            out_dict[layer_id] = block.solvePFMap(
+                values, regul=regul, solve=block_solve, **kwargs
             )
         return PFMapDense.from_dict(
             layer_collection=layer_collection,
