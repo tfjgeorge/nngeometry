@@ -12,8 +12,20 @@ from utils import check_tensors
 
 from nngeometry.backend import TorchHooksJacobianBackend
 from nngeometry.object.map import PFMapDense, random_pfmap
-from nngeometry.object.pspace import PMatBlockDiag, PMatDense, PMatDiag
-from nngeometry.object.pspace.pblocks import PBlockDense
+from nngeometry.object.pspace import (
+    PMatBlockDiag,
+    PMatDense,
+    PMatDiag,
+    PMatEKFAC,
+    PMatKFAC,
+    PMatQuasiDiag,
+)
+from nngeometry.object.pspace.pblocks import (
+    PBlockDense,
+    PBlockEKFAC,
+    PBlockKFAC,
+    PBlockQuasiDiag,
+)
 from nngeometry.object.vector import random_pvector
 
 nonlinear_tasks = [get_conv_gn_task, get_fullyconnect_task, get_conv_task]
@@ -114,6 +126,32 @@ def test_blocks():
         prod_tensor = prod.to_torch()
 
         check_tensors(torch.mm(M_blocks1_tensor, M_blocks2_tensor), prod_tensor)
+
+
+def test_blockdiag_arithmetic_preserves_block_representation():
+    loader, lc, _, model, function = get_fullyconnect_task()
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    for matrix_type, block_type in (
+        (PMatKFAC, PBlockKFAC),
+        (PMatEKFAC, PBlockEKFAC),
+        (PMatQuasiDiag, PBlockQuasiDiag),
+    ):
+        matrix = matrix_type(
+            generator=generator, examples=loader, layer_collection=lc
+        )
+        if isinstance(matrix, PMatEKFAC):
+            matrix.update_diag(loader)
+        dense = matrix.to_torch()
+
+        added = matrix + matrix
+        subtracted = matrix - matrix
+        scaled = 2 * matrix
+
+        for result in (added, subtracted, scaled):
+            assert all(isinstance(block, block_type) for block in result.data.values())
+        torch.testing.assert_close(added.to_torch(), 2 * dense)
+        torch.testing.assert_close(subtracted.to_torch(), torch.zeros_like(dense))
+        torch.testing.assert_close(scaled.to_torch(), 2 * dense)
 
 
 def test_blocks_dense_operations():

@@ -530,7 +530,7 @@ class PMatBlockDiag(PMatAbstract):
             from_backend=from_backend,
             **kwargs,
         )
-        if PBlockEKFAC in block_types.values():
+        if any(isinstance(block, PBlockEKFAC) for block in self.data.values()):
             self._register_ekfac()
 
     def _register_ekfac(self):
@@ -700,48 +700,46 @@ class PMatBlockDiag(PMatAbstract):
         return norm2
 
     def __add__(self, other):
+        self._operation_hooks()
+        other._operation_hooks()
         data = {
-            layer_id: PBlockDense(
-                block.to_torch() + other.data[layer_id].to_torch(),
-                layer=self.layer_collection.layers[layer_id],
-            )
+            layer_id: block + other.data[layer_id]
             for layer_id, block in self.data.items()
         }
-        return PMatBlockDiag(
+        result = PMatBlockDiag(
             generator=self.generator, data=data, layer_collection=self.layer_collection
         )
+        if hasattr(result, "update_diag"):
+            result._kfac_coefficients = getattr(
+                self, "_kfac_coefficients", True
+            ) or getattr(other, "_kfac_coefficients", True)
+        return result
 
     def __sub__(self, other):
+        self._operation_hooks()
+        other._operation_hooks()
         data = {
-            layer_id: PBlockDense(
-                block.to_torch() - other.data[layer_id].to_torch(),
-                layer=self.layer_collection.layers[layer_id],
-            )
+            layer_id: block - other.data[layer_id]
             for layer_id, block in self.data.items()
         }
-        return PMatBlockDiag(
+        result = PMatBlockDiag(
             generator=self.generator, data=data, layer_collection=self.layer_collection
         )
+        if hasattr(result, "update_diag"):
+            result._kfac_coefficients = getattr(
+                self, "_kfac_coefficients", True
+            ) or getattr(other, "_kfac_coefficients", True)
+        return result
 
     def __rmul__(self, value):
         self._operation_hooks()
-        data = {}
-        for layer_id, block in self.data.items():
-            if isinstance(block, PBlockEKFAC):
-                data[layer_id] = PBlockEKFAC(
-                    (block.evecs, value * block.diag),
-                    layer=self.layer_collection.layers[layer_id],
-                )
-            elif isinstance(block, PBlockKFAC):
-                data[layer_id] = value * block
-            else:
-                data[layer_id] = PBlockDense(
-                    value * block.to_torch(),
-                    layer=self.layer_collection.layers[layer_id],
-                )
-        return PMatBlockDiag(
+        data = {layer_id: value * block for layer_id, block in self.data.items()}
+        result = PMatBlockDiag(
             generator=self.generator, data=data, layer_collection=self.layer_collection
         )
+        if hasattr(result, "update_diag"):
+            result._kfac_coefficients = getattr(self, "_kfac_coefficients", True)
+        return result
 
     def pinv(self, atol=1e-8):
         data = {}

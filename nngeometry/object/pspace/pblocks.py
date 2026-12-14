@@ -378,9 +378,30 @@ class PBlockKFAC(PBlock):
             (torch.mm(self.a, other.a), torch.mm(self.g, other.g)), layer=self.layer
         )
 
+    def __add__(self, other):
+        if not isinstance(other, PBlockKFAC):
+            return NotImplemented
+        if torch.equal(self.a, other.a):
+            return PBlockKFAC((self.a, self.g + other.g), layer=self.layer)
+        if torch.equal(self.g, other.g):
+            return PBlockKFAC((self.a + other.a, self.g), layer=self.layer)
+        raise NotImplementedError(
+            "Adding KFAC blocks requires a shared Kronecker factor"
+        )
+
+    def __sub__(self, other):
+        if not isinstance(other, PBlockKFAC):
+            return NotImplemented
+        if torch.equal(self.a, other.a):
+            return PBlockKFAC((self.a, self.g - other.g), layer=self.layer)
+        if torch.equal(self.g, other.g):
+            return PBlockKFAC((self.a - other.a, self.g), layer=self.layer)
+        raise NotImplementedError(
+            "Subtracting KFAC blocks requires a shared Kronecker factor"
+        )
+
     def __rmul__(self, value):
-        scale = value**0.5
-        return PBlockKFAC((scale * self.a, scale * self.g), layer=self.layer)
+        return PBlockKFAC((value * self.a, self.g), layer=self.layer)
 
     def compute_eigendecomposition(self, impl="eigh"):
         if impl != "eigh":
@@ -588,6 +609,33 @@ class PBlockEKFAC(PBlock):
             return values.min()
         raise RuntimeError(f"Order {ord} not supported.")
 
+    def __add__(self, other):
+        if not isinstance(other, PBlockEKFAC):
+            return NotImplemented
+        same_basis = all(
+            torch.equal(left, right) for left, right in zip(self.evecs, other.evecs)
+        )
+        if not same_basis:
+            raise NotImplementedError(
+                "Adding EKFAC blocks requires a shared eigenbasis"
+            )
+        return PBlockEKFAC((self.evecs, self.diag + other.diag), layer=self.layer)
+
+    def __sub__(self, other):
+        if not isinstance(other, PBlockEKFAC):
+            return NotImplemented
+        same_basis = all(
+            torch.equal(left, right) for left, right in zip(self.evecs, other.evecs)
+        )
+        if not same_basis:
+            raise NotImplementedError(
+                "Subtracting EKFAC blocks requires a shared eigenbasis"
+            )
+        return PBlockEKFAC((self.evecs, self.diag - other.diag), layer=self.layer)
+
+    def __rmul__(self, value):
+        return PBlockEKFAC((self.evecs, value * self.diag), layer=self.layer)
+
 
 class PBlockQuasiDiag(PBlock):
     """Quasi-diagonal block for one layer, including weight-bias terms."""
@@ -636,6 +684,32 @@ class PBlockQuasiDiag(PBlock):
                 norm2 += 2 * torch.sum(self.cross**2)
             return norm2.sqrt()
         raise RuntimeError(f"Order {ord} not supported.")
+
+    def __add__(self, other):
+        if not isinstance(other, PBlockQuasiDiag):
+            return NotImplemented
+        cross = (
+            None
+            if self.cross is None and other.cross is None
+            else (0 if self.cross is None else self.cross)
+            + (0 if other.cross is None else other.cross)
+        )
+        return PBlockQuasiDiag((self.diag + other.diag, cross), layer=self.layer)
+
+    def __sub__(self, other):
+        if not isinstance(other, PBlockQuasiDiag):
+            return NotImplemented
+        cross = (
+            None
+            if self.cross is None and other.cross is None
+            else (0 if self.cross is None else self.cross)
+            - (0 if other.cross is None else other.cross)
+        )
+        return PBlockQuasiDiag((self.diag - other.diag, cross), layer=self.layer)
+
+    def __rmul__(self, value):
+        cross = None if self.cross is None else value * self.cross
+        return PBlockQuasiDiag((value * self.diag, cross), layer=self.layer)
 
     def get_device(self):
         return self.diag.device
