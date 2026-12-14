@@ -94,6 +94,10 @@ class PBlockDense(PBlock):
             output += (result[weight_size:].view(*layer.bias.size),)
         return output
 
+    def vTMv(self, vector, layer):
+        values = torch.cat([part.reshape(-1) for part in vector])
+        return torch.dot(torch.mv(self.data, values), values)
+
     def solve(self, vector, regul=1e-8, solve="solve", layer=None):
         if callable(solve):
             solve_fn = solve
@@ -457,6 +461,17 @@ class PBlockEKFAC(PBlock):
             )
         return (result.view(*shape),)
 
+    def vTMv(self, vector, layer):
+        evecs_a, evecs_g = self.evecs
+        if layer.transposed:
+            evecs_a, evecs_g = evecs_g, evecs_a
+        weight = vector[0]
+        values = weight.view(weight.size(0), -1)
+        if layer.has_bias():
+            values = torch.cat([values, vector[1].unsqueeze(1)], dim=1)
+        projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
+        return torch.sum(projected.square() * self.diag.reshape(projected.size()))
+
     def solve(self, vector, layer, regul=1e-8, solve="default"):
         if solve not in ("default", "lstsq"):
             raise NotImplementedError
@@ -611,6 +626,27 @@ class PBlockQuasiDiag(PBlock):
         mv_bias = self.diag[weight_size:] * bias
         mv_bias = mv_bias + (cross * weight).reshape(bias.numel(), -1).sum(dim=1)
         return mv_weight, mv_bias
+
+    def vTMv(self, vector, layer):
+        weight = vector[0]
+        weight_size = layer.weight.numel()
+        mv_weight = self.diag[:weight_size] * weight.reshape(-1)
+        result = 0
+        if layer.has_bias():
+            bias = vector[1]
+            bias_diag = self.diag[weight_size:]
+            cross = self.cross
+            mv_bias = bias_diag * bias.reshape(-1)
+            mv_bias += (cross * weight).reshape(bias.numel(), -1).sum(dim=1)
+            if cross.dim() == 2:
+                mv_weight += (cross * bias.reshape(-1, 1)).reshape(-1)
+            elif cross.dim() == 4:
+                mv_weight += (cross * bias.reshape(-1, 1, 1, 1)).reshape(-1)
+            else:
+                raise NotImplementedError
+            result += torch.dot(mv_bias, bias.reshape(-1))
+        result += torch.dot(mv_weight, weight.reshape(-1))
+        return result
 
     def solve(self, vector, layer, regul=1e-8, solve="default"):
         if solve not in ("default", "solve"):

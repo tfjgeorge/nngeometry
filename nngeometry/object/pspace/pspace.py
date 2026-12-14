@@ -789,10 +789,8 @@ class PMatBlockDiag(PMatAbstract):
         layer_collection = self.layer_collection.merge(vector.layer_collection)
         for layer_id, layer in layer_collection.layers.items():
             values = vector_dict[layer_id]
-            result = self.data[layer_id].mv(values, layer)
-            flat = torch.cat([part.reshape(-1) for part in values])
-            flat_result = torch.cat([part.reshape(-1) for part in result])
-            norm2 += torch.dot(flat_result, flat)
+            block = self.data[layer_id]
+            norm2 += block.vTMv(values, layer)
         return norm2
 
     def __add__(self, other):
