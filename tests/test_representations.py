@@ -141,7 +141,7 @@ def test_blocks_dense_operations():
             start : start + layer.numel(), start : start + layer.numel()
         ]
         torch.testing.assert_close(
-            blocks.get_block_torch(layer_id, layer), reference_block
+            blocks.get_block_torch(layer_id), reference_block
         )
         block = blocks.data[layer_id]
         torch.testing.assert_close(block.to_torch(), reference_block)

@@ -538,9 +538,6 @@ class PMatBlockDiag(PMatAbstract):
             **kwargs,
         )
         self._register_operation_hooks()
-        for layer_id, block in self.data.items():
-            if hasattr(block, "layer"):
-                block.layer = layer_collection.layers[layer_id]
 
     def _register_operation_hooks(self):
         if any(isinstance(block, PBlockEKFAC) for block in self.data.values()):
@@ -574,10 +571,10 @@ class PMatBlockDiag(PMatAbstract):
         return {
             layer_id: (
                 block
-                if isinstance(block, PBlock)
+                if isinstance(block, PBlock) and block.layer is not None
                 else block_types[layer_id].from_data(
                     block,
-                    layer_collection.layers[layer_id],
+                    layer=layer_collection.layers[layer_id],
                     from_backend=from_backend,
                     **kwargs,
                 )
@@ -628,24 +625,22 @@ class PMatBlockDiag(PMatAbstract):
     def get_device(self):
         return next(iter(self.data.values())).get_device()
 
-    def get_block_torch(self, layer_id, layer, split_weight_bias=True):
+    def get_block_torch(self, layer_id, split_weight_bias=True):
         return self.data[layer_id].to_torch(
-            layer=layer, split_weight_bias=split_weight_bias
+            split_weight_bias=split_weight_bias
         )
 
     def to_torch(self, split_weight_bias=True):
         self._operation_hooks()
         size = self.layer_collection.numel()
-        first_layer_id, first_layer = next(iter(self.layer_collection.layers.items()))
-        dtype = self.data[first_layer_id].get_diag(first_layer).dtype
+        first_layer_id = next(iter(self.layer_collection.layers))
+        dtype = self.data[first_layer_id].get_diag().dtype
         matrix = torch.zeros((size, size), device=self.get_device(), dtype=dtype)
         for layer_id, layer in self.layer_collection.layers.items():
             start = self.layer_collection.p_pos[layer_id]
             numel = layer.numel()
             matrix[start : start + numel, start : start + numel].add_(
-                self.get_block_torch(
-                    layer_id, layer, split_weight_bias=split_weight_bias
-                )
+                self.get_block_torch(layer_id, split_weight_bias=split_weight_bias)
             )
         return matrix
 
@@ -653,8 +648,8 @@ class PMatBlockDiag(PMatAbstract):
         self._operation_hooks()
         return torch.cat(
             [
-                self.data[layer_id].get_diag(layer, split_weight_bias)
-                for layer_id, layer in self.layer_collection.layers.items()
+                self.data[layer_id].get_diag(split_weight_bias)
+                for layer_id in self.layer_collection.layers
             ]
         )
 
@@ -663,16 +658,15 @@ class PMatBlockDiag(PMatAbstract):
         vector_dict = vector.to_dict()
         out_dict = {}
         layer_collection = self.layer_collection.merge(vector.layer_collection)
-        for layer_id, layer in layer_collection.layers.items():
+        for layer_id in layer_collection.layers:
             values = vector_dict[layer_id]
-            out_dict[layer_id] = self.data[layer_id].mv(values, layer)
+            out_dict[layer_id] = self.data[layer_id].mv(values)
         return PVector(layer_collection=layer_collection, dict_repr=out_dict)
 
     def solve_block(self, d, layer_id, regul, solve, **kwargs):
-        layer = self.layer_collection.layers[layer_id]
         block = self.data[layer_id]
         solve = "default" if solve == "solve" else solve
-        return block.solve(d, regul=regul, solve=solve, layer=layer, **kwargs)
+        return block.solve(d, regul=regul, solve=solve, **kwargs)
 
     def solvePVec(self, x, regul=1e-8, solve="solve", **kwargs):
         out_dict = {}
@@ -692,7 +686,7 @@ class PMatBlockDiag(PMatAbstract):
                 block = self.data[layer_id]
                 if isinstance(block, PBlockEKFAC):
                     out_dict[layer_id] = block.solvePFMap(
-                        values, layer, regul=regul, solve=solve
+                        values, regul=regul, solve=solve
                     )
                 else:
                     output_size, batch_size = values[0].shape[:2]
@@ -787,15 +781,18 @@ class PMatBlockDiag(PMatAbstract):
         vector_dict = vector.to_dict()
         norm2 = 0
         layer_collection = self.layer_collection.merge(vector.layer_collection)
-        for layer_id, layer in layer_collection.layers.items():
+        for layer_id in layer_collection.layers:
             values = vector_dict[layer_id]
             block = self.data[layer_id]
-            norm2 += block.vTMv(values, layer)
+            norm2 += block.vTMv(values)
         return norm2
 
     def __add__(self, other):
         data = {
-            layer_id: PBlockDense(block.to_torch() + other.data[layer_id].to_torch())
+            layer_id: PBlockDense(
+                block.to_torch() + other.data[layer_id].to_torch(),
+                layer=self.layer_collection.layers[layer_id],
+            )
             for layer_id, block in self.data.items()
         }
         return PMatBlockDiag(
@@ -804,7 +801,10 @@ class PMatBlockDiag(PMatAbstract):
 
     def __sub__(self, other):
         data = {
-            layer_id: PBlockDense(block.to_torch() - other.data[layer_id].to_torch())
+            layer_id: PBlockDense(
+                block.to_torch() - other.data[layer_id].to_torch(),
+                layer=self.layer_collection.layers[layer_id],
+            )
             for layer_id, block in self.data.items()
         }
         return PMatBlockDiag(
@@ -816,11 +816,18 @@ class PMatBlockDiag(PMatAbstract):
         data = {}
         for layer_id, block in self.data.items():
             if isinstance(block, PBlockEKFAC):
-                data[layer_id] = PBlockEKFAC(block.evecs, value * block.diag)
+                data[layer_id] = PBlockEKFAC(
+                    block.evecs,
+                    value * block.diag,
+                    layer=self.layer_collection.layers[layer_id],
+                )
             elif isinstance(block, PBlockKFAC):
                 data[layer_id] = value * block
             else:
-                data[layer_id] = PBlockDense(value * block.to_torch())
+                data[layer_id] = PBlockDense(
+                    value * block.to_torch(),
+                    layer=self.layer_collection.layers[layer_id],
+                )
         return PMatBlockDiag(
             generator=self.generator, data=data, layer_collection=self.layer_collection
         )
@@ -832,7 +839,8 @@ class PMatBlockDiag(PMatAbstract):
                 data[layer_id] = block.pow(-1, regul=atol, impl="lstsq")
             else:
                 data[layer_id] = PBlockDense(
-                    torch.linalg.pinv(block.to_torch(), atol=atol)
+                    torch.linalg.pinv(block.to_torch(), atol=atol),
+                    layer=self.layer_collection.layers[layer_id],
                 )
         return PMatBlockDiag(
             generator=self.generator, data=data, layer_collection=self.layer_collection
@@ -866,7 +874,8 @@ class PMatBlockDiag(PMatAbstract):
                 if isinstance(block, PBlockKFAC)
                 and isinstance(other.data[layer_id], PBlockKFAC)
                 else PBlockDense(
-                    torch.mm(block.to_torch(), other.data[layer_id].to_torch())
+                    torch.mm(block.to_torch(), other.data[layer_id].to_torch()),
+                    layer=self.layer_collection.layers[layer_id],
                 )
             )
             for layer_id, block in self.data.items()
@@ -895,8 +904,11 @@ class PMatBlockDiag(PMatAbstract):
             evecs, examples, layer_collection=layer_collection
         )
         for layer_id in layer_ids:
-            self.data[layer_id] = PBlockEKFAC(evecs[layer_id], diags[layer_id])
-            self.data[layer_id].layer = self.layer_collection.layers[layer_id]
+            self.data[layer_id] = PBlockEKFAC(
+                evecs[layer_id],
+                diags[layer_id],
+                layer=self.layer_collection.layers[layer_id],
+            )
         self._kfac_coefficients = False
 
     def __getstate__(self):
@@ -957,10 +969,11 @@ class PMatKFAC(PMatBlockDiag):
             layer_collection=self.layer_collection,
         )
         self.data = {
-            layer_id: PBlockKFAC(*block) for layer_id, block in self.data.items()
+            layer_id: PBlockKFAC(
+                *block, layer=self.layer_collection.layers[layer_id]
+            )
+            for layer_id, block in self.data.items()
         }
-        for layer_id, block in self.data.items():
-            block.layer = self.layer_collection.layers[layer_id]
 
     def compute_eigendecomposition(self, impl="eigh"):
         self.evals = dict()
@@ -1024,8 +1037,8 @@ class PMatEKFAC(PMatBlockDiag):
     def diags(self):
         return {layer_id: block.diag for layer_id, block in self.data.items()}
 
-    def get_KFE(self, layer_id, layer, split_weight_bias=True):
-        return self.data[layer_id].get_KFE(layer, split_weight_bias=split_weight_bias)
+    def get_KFE(self, layer_id, split_weight_bias=True):
+        return self.data[layer_id].get_KFE(split_weight_bias=split_weight_bias)
 
 
 class PMatImplicit(PMatAbstract):

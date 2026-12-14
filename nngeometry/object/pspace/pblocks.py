@@ -8,15 +8,16 @@ from nngeometry.maths import kronecker
 class PBlock(ABC):
     """Abstract representation of a single parameter-space matrix block."""
 
-    backend_representation = "dense"
+    backend_representation = "abstract"
+
+    def __init__(self, layer):
+        self.layer = layer
 
     @classmethod
     def from_data(cls, data, layer, **kwargs):
-        if isinstance(data, cls):
-            return data
         if isinstance(data, tuple):
             return cls(*data, layer=layer)
-        return cls(data)
+        return cls(data, layer=layer)
 
     @abstractmethod
     def to_torch(self):
@@ -58,20 +59,19 @@ class PBlockDense(PBlock):
 
     @classmethod
     def from_data(cls, data, layer, **kwargs):
-        if isinstance(data, cls):
-            return data
-        return cls(data)
+        return cls(data.data if isinstance(data, cls) else data, layer=layer)
 
-    def __init__(self, data):
+    def __init__(self, data, layer=None):
+        super().__init__(layer=layer)
         self.data = data
 
-    def to_torch(self, layer=None, split_weight_bias=True):
+    def to_torch(self, split_weight_bias=True):
         return self.data
 
     def trace(self):
         return torch.trace(self.data)
 
-    def get_diag(self, layer=None, split_weight_bias=True):
+    def get_diag(self, split_weight_bias=True):
         return torch.diag(self.data)
 
     def norm(self, ord=None):  # noqa: A002
@@ -80,8 +80,9 @@ class PBlockDense(PBlock):
     def get_device(self):
         return self.data.device
 
-    def mv(self, vector, layer=None):
-        if layer is None:
+    def mv(self, vector):
+        layer = self.layer
+        if layer is None or not isinstance(vector, (tuple, list)):
             return torch.mv(self.data, vector)
         weight = vector[0]
         values = weight.reshape(-1)
@@ -94,11 +95,11 @@ class PBlockDense(PBlock):
             output += (result[weight_size:].view(*layer.bias.size),)
         return output
 
-    def vTMv(self, vector, layer):
+    def vTMv(self, vector):
         values = torch.cat([part.reshape(-1) for part in vector])
         return torch.dot(torch.mv(self.data, values), values)
 
-    def solve(self, vector, regul=1e-8, solve="solve", layer=None):
+    def solve(self, vector, regul=1e-8, solve="solve"):
         if callable(solve):
             solve_fn = solve
         elif solve in ("solve", "default"):
@@ -108,7 +109,8 @@ class PBlockDense(PBlock):
         regularized = self.data + regul * torch.eye(
             self.data.size(0), device=self.data.device, dtype=self.data.dtype
         )
-        if layer is not None:
+        layer = self.layer
+        if layer is not None and isinstance(vector, (tuple, list)):
             weight = vector[0]
             weight_shape = layer.weight.size
             leading_shape = weight.shape[: -len(weight_shape)]
@@ -138,22 +140,25 @@ class PBlockDense(PBlock):
                 self.data
                 + regul
                 * torch.eye(
-                    self.data.size(0), device=self.data.device, dtype=self.data.dtype
+                    self.data.size(0),
+                    device=self.data.device,
+                    dtype=self.data.dtype,
                 )
-            )
+            ),
+            layer=self.layer,
         )
 
     def mm(self, other):
-        return PBlockDense(torch.mm(self.data, other.to_torch()))
+        return PBlockDense(torch.mm(self.data, other.to_torch()), layer=self.layer)
 
     def __add__(self, other):
-        return PBlockDense(self.data + other.to_torch())
+        return PBlockDense(self.data + other.to_torch(), layer=self.layer)
 
     def __sub__(self, other):
-        return PBlockDense(self.data - other.to_torch())
+        return PBlockDense(self.data - other.to_torch(), layer=self.layer)
 
     def __rmul__(self, value):
-        return PBlockDense(value * self.data)
+        return PBlockDense(value * self.data, layer=self.layer)
 
 
 class PBlockKFAC(PBlock):
@@ -164,13 +169,13 @@ class PBlockKFAC(PBlock):
     @classmethod
     def from_data(cls, data, layer, **kwargs):
         if isinstance(data, cls):
-            return data
+            data = tuple(data)
         return cls(*data, layer=layer)
 
     def __init__(self, a, g, layer=None):
+        super().__init__(layer=layer)
         self.a = a
         self.g = g
-        self.layer = layer
 
     def __iter__(self):
         return iter((self.a, self.g))
@@ -178,21 +183,21 @@ class PBlockKFAC(PBlock):
     def __getitem__(self, index):
         return (self.a, self.g)[index]
 
-    def to_torch(self, layer=None, split_weight_bias=True):
-        if layer is None:
-            layer = self.layer
-        if layer is None:
-            return kronecker(self.g, self.a)
-        if split_weight_bias and layer.has_bias():
+    def to_torch(self, split_weight_bias=True):
+        if split_weight_bias and self.layer.has_bias():
             return torch.cat(
                 [
                     torch.cat(
                         [
                             kronecker(
-                                self.g, self.a[:-1, :-1], transpose=layer.transposed
+                                self.g,
+                                self.a[:-1, :-1],
+                                transpose=self.layer.transposed,
                             ),
                             kronecker(
-                                self.g, self.a[:-1, -1:], transpose=layer.transposed
+                                self.g,
+                                self.a[:-1, -1:],
+                                transpose=self.layer.transposed,
                             ),
                         ],
                         dim=1,
@@ -200,10 +205,14 @@ class PBlockKFAC(PBlock):
                     torch.cat(
                         [
                             kronecker(
-                                self.g, self.a[-1:, :-1], transpose=layer.transposed
+                                self.g,
+                                self.a[-1:, :-1],
+                                transpose=self.layer.transposed,
                             ),
                             kronecker(
-                                self.g, self.a[-1:, -1:], transpose=layer.transposed
+                                self.g,
+                                self.a[-1:, -1:],
+                                transpose=self.layer.transposed,
                             ),
                         ],
                         dim=1,
@@ -211,12 +220,13 @@ class PBlockKFAC(PBlock):
                 ],
                 dim=0,
             )
-        return kronecker(self.g, self.a, transpose=layer.transposed)
+        return kronecker(self.g, self.a, transpose=self.layer.transposed)
 
     def trace(self):
         return torch.trace(self.a) * torch.trace(self.g)
 
-    def get_diag(self, layer=None, split_weight_bias=True):
+    def get_diag(self, split_weight_bias=True):
+        layer = self.layer
         if layer is None:
             return torch.diag(self.g).view(-1, 1) * torch.diag(self.a).view(1, -1)
         a, g = (self.g, self.a) if layer.transposed else (self.a, self.g)
@@ -231,7 +241,8 @@ class PBlockKFAC(PBlock):
     def get_device(self):
         return self.a.device
 
-    def mv(self, vector, layer):
+    def mv(self, vector):
+        layer = self.layer
         a, g = (self.g, self.a) if layer.transposed else (self.a, self.g)
         weight = vector[0]
         shape = weight.size()
@@ -243,7 +254,8 @@ class PBlockKFAC(PBlock):
             return result[:, :-1].contiguous().view(*shape), result[:, -1].contiguous()
         return (result.view(*shape),)
 
-    def solve(self, vector, layer, regul=1e-8, solve="default", use_pi=True):
+    def solve(self, vector, regul=1e-8, solve="default", use_pi=True):
+        layer = self.layer
         if solve not in ("default", "solve"):
             raise NotImplementedError
 
@@ -266,16 +278,15 @@ class PBlockKFAC(PBlock):
             leading_shape = shape[: -len(weight_shape)]
             flattened_weight = weight.reshape(-1, *weight_shape)
             flattened_bias = (
-                vector[1].reshape(-1, *layer.bias.size)
-                if layer.has_bias()
-                else None
+                vector[1].reshape(-1, *layer.bias.size) if layer.has_bias() else None
             )
             solutions = [
                 self.solve(
-                    (weight_part,)
-                    if flattened_bias is None
-                    else (weight_part, flattened_bias[index]),
-                    layer,
+                    (
+                        (weight_part,)
+                        if flattened_bias is None
+                        else (weight_part, flattened_bias[index])
+                    ),
                     regul=regul,
                     solve=solve,
                     use_pi=use_pi,
@@ -304,7 +315,8 @@ class PBlockKFAC(PBlock):
             )
         return (weight_solution,)
 
-    def vTMv(self, vector, layer):
+    def vTMv(self, vector):
+        layer = self.layer
         weight = vector[0]
         values = weight.view(weight.size(0), -1)
         if layer.has_bias():
@@ -334,7 +346,7 @@ class PBlockKFAC(PBlock):
             / pi
             * torch.eye(self.g.size(0), device=self.g.device, dtype=self.g.dtype)
         )
-        return PBlockKFAC(inv_a, inv_g)
+        return PBlockKFAC(inv_a, inv_g, layer=self.layer)
 
     def pow(self, power, regul=1e-8, use_pi=True):
         if use_pi:
@@ -360,10 +372,12 @@ class PBlockKFAC(PBlock):
             * torch.eye(self.g.size(0), device=self.g.device, dtype=self.g.dtype),
             power,
         )
-        return PBlockKFAC(pow_a, pow_g)
+        return PBlockKFAC(pow_a, pow_g, layer=self.layer)
 
     def mm(self, other):
-        return PBlockKFAC(torch.mm(self.a, other.a), torch.mm(self.g, other.g))
+        return PBlockKFAC(
+            torch.mm(self.a, other.a), torch.mm(self.g, other.g), layer=self.layer
+        )
 
     def __rmul__(self, value):
         scale = value**0.5
@@ -388,7 +402,7 @@ class PBlockEKFAC(PBlock):
         cls, data, layer, from_backend=False, eigendecomposition=None, **kwargs
     ):
         if isinstance(data, cls):
-            return data
+            data = tuple(data)
         if from_backend and isinstance(data, PBlockKFAC):
             data = tuple(data)
         if from_backend:
@@ -397,26 +411,22 @@ class PBlockEKFAC(PBlock):
             a, g = data
             evals_a, evecs_a = eigendecomposition(a)
             evals_g, evecs_g = eigendecomposition(g)
-            diag = (
-                evals_a[:, None] * evals_g[None, :]
-                if layer.transposed
-                else evals_g[:, None] * evals_a[None, :]
-            )
+            diag = evals_a[:, None] * evals_g[None, :]
+            diag = diag if layer.transposed else diag.t()
             return cls((evecs_a, evecs_g), diag, layer=layer)
         return cls(*data, layer=layer)
 
     def __init__(self, evecs, diag, layer=None):
+        super().__init__(layer=layer)
         self.evecs = evecs
         self.diag = diag
-        self.layer = layer
 
-    def to_torch(self, layer=None, split_weight_bias=True):
-        if layer is None:
-            layer = self.layer
-        kfe = self.get_KFE(layer, split_weight_bias=split_weight_bias)
+    def to_torch(self, split_weight_bias=True):
+        kfe = self.get_KFE(split_weight_bias=split_weight_bias)
         return torch.mm(kfe, torch.mm(torch.diag(self.diag.reshape(-1)), kfe.t()))
 
-    def get_KFE(self, layer, split_weight_bias=True):
+    def get_KFE(self, split_weight_bias=True):
+        layer = self.layer
         evecs_a, evecs_g = self.evecs
         if split_weight_bias and layer.has_bias():
             return torch.cat(
@@ -437,12 +447,11 @@ class PBlockEKFAC(PBlock):
     def get_KFE_diag(self):
         return self.diag.reshape(-1)
 
-    def get_diag(self, layer=None, split_weight_bias=True):
-        if layer is None:
-            layer = self.layer
-        return torch.diag(self.to_torch(layer, split_weight_bias=split_weight_bias))
+    def get_diag(self, split_weight_bias=True):
+        return torch.diag(self.to_torch(split_weight_bias=split_weight_bias))
 
-    def mv(self, vector, layer):
+    def mv(self, vector):
+        layer = self.layer
         evecs_a, evecs_g = self.evecs
         if layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
@@ -461,7 +470,8 @@ class PBlockEKFAC(PBlock):
             )
         return (result.view(*shape),)
 
-    def vTMv(self, vector, layer):
+    def vTMv(self, vector):
+        layer = self.layer
         evecs_a, evecs_g = self.evecs
         if layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
@@ -472,7 +482,8 @@ class PBlockEKFAC(PBlock):
         projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
         return torch.sum(projected.square() * self.diag.reshape(projected.size()))
 
-    def solve(self, vector, layer, regul=1e-8, solve="default"):
+    def solve(self, vector, regul=1e-8, solve="default"):
+        layer = self.layer
         if solve not in ("default", "lstsq"):
             raise NotImplementedError
         evecs_a, evecs_g = self.evecs
@@ -497,7 +508,8 @@ class PBlockEKFAC(PBlock):
             )
         return (result.view(*shape),)
 
-    def solvePFMap(self, values, layer, regul=1e-8, solve="default"):
+    def solvePFMap(self, values, regul=1e-8, solve="default"):
+        layer = self.layer
         if solve not in ("default", "lstsq"):
             raise NotImplementedError
         evecs_a, evecs_g = self.evecs
@@ -527,7 +539,8 @@ class PBlockEKFAC(PBlock):
             raise NotImplementedError
         return PBlockEKFAC(self.evecs, diag, layer=self.layer)
 
-    def mapTMmap(self, values, layer, reduction="sum"):
+    def mapTMmap(self, values, reduction="sum"):
+        layer = self.layer
         evecs_a, evecs_g = self.evecs
         if layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
@@ -567,13 +580,12 @@ class PBlockQuasiDiag(PBlock):
     backend_representation = "quasidiag"
 
     def __init__(self, diag, cross, layer=None):
+        super().__init__(layer=layer)
         self.diag = diag
         self.cross = cross
-        self.layer = layer
 
-    def to_torch(self, layer=None, split_weight_bias=True):
-        if layer is None:
-            layer = self.layer
+    def to_torch(self, split_weight_bias=True):
+        layer = self.layer
         block = torch.diag(self.diag)
         if self.cross is not None:
             weight_size = layer.weight.numel()
@@ -598,7 +610,7 @@ class PBlockQuasiDiag(PBlock):
     def trace(self):
         return self.diag.sum()
 
-    def get_diag(self, layer=None, split_weight_bias=True):
+    def get_diag(self, split_weight_bias=True):
         return self.diag
 
     def norm(self, ord=None):  # noqa: A002
@@ -612,7 +624,8 @@ class PBlockQuasiDiag(PBlock):
     def get_device(self):
         return self.diag.device
 
-    def mv(self, vector, layer):
+    def mv(self, vector):
+        layer = self.layer
         weight = vector[0]
         weight_size = layer.weight.numel()
         mv_weight = self.diag[:weight_size].view_as(weight) * weight
@@ -627,7 +640,8 @@ class PBlockQuasiDiag(PBlock):
         mv_bias = mv_bias + (cross * weight).reshape(bias.numel(), -1).sum(dim=1)
         return mv_weight, mv_bias
 
-    def vTMv(self, vector, layer):
+    def vTMv(self, vector):
+        layer = self.layer
         weight = vector[0]
         weight_size = layer.weight.numel()
         mv_weight = self.diag[:weight_size] * weight.reshape(-1)
@@ -648,7 +662,8 @@ class PBlockQuasiDiag(PBlock):
         result += torch.dot(mv_weight, weight.reshape(-1))
         return result
 
-    def solve(self, vector, layer, regul=1e-8, solve="default"):
+    def solve(self, vector, regul=1e-8, solve="default"):
+        layer = self.layer
         if solve not in ("default", "solve"):
             raise NotImplementedError
 
@@ -691,7 +706,7 @@ class PBlockQuasiDiag(PBlock):
         inv_cross = -cross / weight_diag / schur[:, None]
         inv_bias_diag = 1 / schur
         diag = torch.cat([inv_weight_diag.reshape(-1), inv_bias_diag])
-        return PBlockQuasiDiag(diag, inv_cross.reshape_as(self.cross), layer=layer)
+        return PBlockQuasiDiag(diag, inv_cross.reshape_as(self.cross), layer=self.layer)
 
     def __iter__(self):
         return iter((self.diag, self.cross))
