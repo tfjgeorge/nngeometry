@@ -850,7 +850,7 @@ class PMatKFAC(PMatBlockDiag):
     def update_kpsvd(self, examples):
         """Update the Kronecker factors by one KPSVD iteration."""
         self.data = self.generator.get_one_iter_kpsvd(
-            {layer_id: tuple(block) for layer_id, block in self.data.items()},
+            {layer_id: (block.a, block.g) for layer_id, block in self.data.items()},
             examples,
             layer_collection=self.layer_collection,
         )
