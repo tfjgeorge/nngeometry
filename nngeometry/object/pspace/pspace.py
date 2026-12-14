@@ -931,27 +931,6 @@ class PMatEKFAC(PMatBlockDiag):
                 )
             block_types[layer_id] = unsupported_layer_representation
 
-        # if data is not None:
-        #     if not isinstance(data, dict):
-        #         raise TypeError("EKFAC data must be a mapping of layer IDs to blocks")
-        #     for layer_id, block in data.items():
-        #         if not isinstance(block, PBlock):
-        #             raise TypeError(
-        #                 f"EKFAC data for layer {layer_id!r} must be a PBlock instance"
-        #             )
-        #         expected_type = block_types[layer_id]
-        #         if not isinstance(block, expected_type):
-        #             raise TypeError(
-        #                 f"EKFAC data for layer {layer_id!r} must be a "
-        #                 f"{expected_type.__name__} instance"
-        #             )
-        # self._kfac_coefficients = bool(supported_layer_ids) and (
-        #     data is None
-        #     or any(
-        #         not isinstance(data[layer_id], PBlockEKFAC)
-        #         for layer_id in supported_layer_ids
-        #     )
-        # )
         super().__init__(
             layer_collection=layer_collection,
             generator=generator,
