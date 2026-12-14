@@ -559,7 +559,7 @@ class PMatBlockDiag(PMatAbstract):
         generator, examples, layer_collection, block_types, strategy="kfac", **kwargs
     ):
         representations = {
-            layer_id: block_type.backend_representation
+            layer_id: block_type.backend_init_repr
             for layer_id, block_type in block_types.items()
         }
         return generator.get_covariance_blocks(

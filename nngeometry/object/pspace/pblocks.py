@@ -9,7 +9,7 @@ from nngeometry.maths import kronecker
 class PBlock(ABC):
     """Abstract representation of a single parameter-space matrix block."""
 
-    backend_representation = "abstract"
+    backend_init_repr = "abstract"
 
     @abstractmethod
     def __init__(self, data, layer):
@@ -97,7 +97,7 @@ class PBlock(ABC):
 class PBlockDense(PBlock):
     """Dense representation of the block associated with one layer."""
 
-    backend_representation = "dense"
+    backend_init_repr = "dense"
 
     def __init__(self, data, layer, **kwargs):
         super().__init__(data, layer=layer)
@@ -201,7 +201,7 @@ class PBlockDense(PBlock):
 class PBlockKFAC(PBlock):
     """Kronecker-factored representation of a single layer block."""
 
-    backend_representation = "kfac"
+    backend_init_repr = "kfac"
 
     def __init__(self, data, layer, **kwargs):
         a, g = tuple(data)
@@ -415,7 +415,7 @@ class PBlockKFAC(PBlock):
 class PBlockEKFAC(PBlock):
     """Eigenvalue-corrected Kronecker block for one layer."""
 
-    backend_representation = "kfac"
+    backend_init_repr = "kfac"
 
     def __init__(
         self,
@@ -640,7 +640,7 @@ class PBlockEKFAC(PBlock):
 class PBlockQuasiDiag(PBlock):
     """Quasi-diagonal block for one layer, including weight-bias terms."""
 
-    backend_representation = "quasidiag"
+    backend_init_repr = "quasidiag"
 
     def __init__(self, data, layer, **kwargs):
         diag, cross = tuple(data)
