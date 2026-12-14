@@ -513,7 +513,7 @@ def test_jacobian_pdense():
 
             # Test solve
             # NB: regul is high since the matrix is not full rank
-            regul = 1e-3
+            regul = 1e-3 * PMat_dense.trace() / PMat_dense.size(0)
             Mv_torch = torch.mv(PMat_dense.to_torch(), dw.to_torch())
             Mv_regul = PVector(
                 layer_collection=lc, vector_repr=Mv_torch + regul * dw.to_torch()
