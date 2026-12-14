@@ -243,6 +243,9 @@ def test_blocks_dense_operations():
     torch.testing.assert_close(
         blocks.mapTMmap(pfmap, reduction="diag"), explicit_quadratic
     )
+    torch.testing.assert_close(
+        blocks.mapTMmap(pfmap, reduction="sum"), explicit_quadratic.sum(dim=0)
+    )
     restored = pickle.loads(pickle.dumps(blocks))
     torch.testing.assert_close(restored.to_torch(), blocks.to_torch())
 

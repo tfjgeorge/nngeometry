@@ -809,7 +809,13 @@ class PMatBlockDiag(PMatAbstract):
 
     def mapTMmap(self, pfmap, reduction="sum"):
         self._operation_hooks()
-        return PMatAbstract.mapTMmap(self, pfmap, reduction=reduction)
+        results = [
+            self.data[layer_id].mapTMmap(
+                pfmap.to_torch_layer(layer_id), reduction=reduction
+            )
+            for layer_id in self.layer_collection.layers
+        ]
+        return torch.stack(results).sum(dim=0)
 
     def mm(self, other):
         data = {

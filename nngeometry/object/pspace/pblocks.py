@@ -71,6 +71,21 @@ class PBlock(ABC):
             for index in range(len(solutions[0]))
         )
 
+    def mapTMmap(self, values, reduction="sum"):
+        leading_shape = values[0].shape[:2]
+        flattened_values = [value.reshape(-1, *value.shape[2:]) for value in values]
+        quadratic = torch.stack(
+            [
+                self.vTMv(tuple(value[index] for value in flattened_values))
+                for index in range(flattened_values[0].size(0))
+            ]
+        ).view(*leading_shape)
+        if reduction == "sum":
+            return quadratic.sum(dim=0)
+        if reduction == "diag":
+            return quadratic
+        raise NotImplementedError
+
     def inv(self, regul=1e-8):
         raise NotImplementedError
 
@@ -192,12 +207,6 @@ class PBlockKFAC(PBlock):
         super().__init__(data, layer=layer)
         self.a = a
         self.g = g
-
-    def __iter__(self):
-        return iter((self.a, self.g))
-
-    def __getitem__(self, index):
-        return (self.a, self.g)[index]
 
     def to_torch(self, split_weight_bias=True):
         if split_weight_bias and self.layer.has_bias():
@@ -554,12 +563,6 @@ class PBlockEKFAC(PBlock):
             return values.min()
         raise RuntimeError(f"Order {ord} not supported.")
 
-    def __iter__(self):
-        return iter((self.evecs, self.diag))
-
-    def __getitem__(self, index):
-        return (self.evecs, self.diag)[index]
-
 
 class PBlockQuasiDiag(PBlock):
     """Quasi-diagonal block for one layer, including weight-bias terms."""
@@ -678,9 +681,3 @@ class PBlockQuasiDiag(PBlock):
         ) / schur
         result_weight = (values_weight - result_bias.unsqueeze(1) * cross) / weight_diag
         return result_weight.reshape_as(weight), result_bias.reshape_as(bias)
-
-    def __iter__(self):
-        return iter((self.diag, self.cross))
-
-    def __getitem__(self, index):
-        return (self.diag, self.cross)[index]
