@@ -636,9 +636,8 @@ class PMatBlockDiag(PMatAbstract):
         for layer_id in layer_collection.layers:
             values = x.to_torch_layer(layer_id)
             block = self.data[layer_id]
-            block_solve = "default" if solve == "solve" else solve
             out_dict[layer_id] = block.solvePVec(
-                values, regul=regul, solve=block_solve, **kwargs
+                values, regul=regul, solve=solve, **kwargs
             )
         return PVector(layer_collection=layer_collection, dict_repr=out_dict)
 
@@ -648,9 +647,8 @@ class PMatBlockDiag(PMatAbstract):
         for layer_id in layer_collection.layers:
             values = x.to_torch_layer(layer_id)
             block = self.data[layer_id]
-            block_solve = "default" if solve == "solve" else solve
             out_dict[layer_id] = block.solvePFMap(
-                values, regul=regul, solve=block_solve, **kwargs
+                values, regul=regul, solve=solve, **kwargs
             )
         return PFMapDense.from_dict(
             layer_collection=layer_collection,
