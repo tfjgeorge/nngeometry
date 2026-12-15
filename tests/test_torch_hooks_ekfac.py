@@ -154,6 +154,17 @@ def test_pspace_ekfac_vs_direct():
                 data=stacked_mv + regul * stacked_v,
                 layer_collection=lc,
             )
+            jaco_dense = jaco.to_torch().reshape(-1, M_ekfac.size(0))
+            mapTMmap_direct = (
+                (jaco_dense @ M_ekfac_torch) * jaco_dense
+            ).sum(dim=-1).reshape(2, 3)
+            torch.testing.assert_close(
+                M_ekfac.mapTMmap(jaco, reduction="diag"), mapTMmap_direct
+            )
+            torch.testing.assert_close(
+                M_ekfac.mapTMmap(jaco, reduction="sum"), mapTMmap_direct.sum(dim=0)
+            )
+
             J_back = M_ekfac.solve(jaco, regul=regul)
             torch.testing.assert_close(
                 stacked_v,
