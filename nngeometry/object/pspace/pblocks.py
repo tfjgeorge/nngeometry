@@ -252,12 +252,9 @@ class PBlockKFAC(PBlock):
         return torch.trace(self.a) * torch.trace(self.g)
 
     def get_diag(self, split_weight_bias=True):
-        layer = self.layer
-        if layer is None:
-            return torch.diag(self.g).view(-1, 1) * torch.diag(self.a).view(1, -1)
-        a, g = (self.g, self.a) if layer.transposed else (self.a, self.g)
+        a, g = (self.g, self.a) if self.layer.transposed else (self.a, self.g)
         diag = torch.diag(g).view(-1, 1) * torch.diag(a).view(1, -1)
-        if split_weight_bias and layer.has_bias():
+        if split_weight_bias and self.layer.has_bias():
             return torch.cat([diag[:, :-1].reshape(-1), diag[:, -1:].reshape(-1)])
         return diag.reshape(-1)
 
@@ -380,7 +377,7 @@ class PBlockKFAC(PBlock):
 
     def __add__(self, other):
         if not isinstance(other, PBlockKFAC):
-            return NotImplementedError
+            raise NotImplementedError
         if torch.equal(self.a, other.a):
             return PBlockKFAC((self.a, self.g + other.g), layer=self.layer)
         if torch.equal(self.g, other.g):
@@ -391,7 +388,7 @@ class PBlockKFAC(PBlock):
 
     def __sub__(self, other):
         if not isinstance(other, PBlockKFAC):
-            return NotImplementedError
+            raise NotImplementedError
         if torch.equal(self.a, other.a):
             return PBlockKFAC((self.a, self.g - other.g), layer=self.layer)
         if torch.equal(self.g, other.g):
@@ -461,9 +458,6 @@ class PBlockEKFAC(PBlock):
 
     def get_device(self):
         return self.diag.device
-
-    def get_KFE_diag(self):
-        return self.diag.reshape(-1)
 
     @staticmethod
     def update_diag(pmatblockdiag, examples):
@@ -611,7 +605,7 @@ class PBlockEKFAC(PBlock):
 
     def __add__(self, other):
         if not isinstance(other, PBlockEKFAC):
-            return NotImplementedError
+            raise NotImplementedError
         same_basis = all(
             torch.equal(left, right) for left, right in zip(self.evecs, other.evecs)
         )
@@ -623,7 +617,7 @@ class PBlockEKFAC(PBlock):
 
     def __sub__(self, other):
         if not isinstance(other, PBlockEKFAC):
-            return NotImplementedError
+            raise NotImplementedError
         same_basis = all(
             torch.equal(left, right) for left, right in zip(self.evecs, other.evecs)
         )
@@ -687,7 +681,7 @@ class PBlockQuasiDiag(PBlock):
 
     def __add__(self, other):
         if not isinstance(other, PBlockQuasiDiag):
-            return NotImplementedError
+            raise NotImplementedError
         cross = (
             None
             if self.cross is None and other.cross is None
@@ -698,7 +692,7 @@ class PBlockQuasiDiag(PBlock):
 
     def __sub__(self, other):
         if not isinstance(other, PBlockQuasiDiag):
-            return NotImplementedError
+            raise NotImplementedError
         cross = (
             None
             if self.cross is None and other.cross is None
