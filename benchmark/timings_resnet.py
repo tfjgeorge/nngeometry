@@ -13,6 +13,7 @@ from nngeometry.backend import torch_hooks
 from nngeometry.layercollection import LayerCollection
 from nngeometry.metrics import FIM_MonteCarlo
 from nngeometry.object import PMatDiag, PMatEKFAC, PMatImplicit, PMatKFAC, PMatQuasiDiag
+from nngeometry.object.map import random_pfmap
 from nngeometry.object.vector import random_pvector
 
 # # ResNet50 on CIFAR10
@@ -46,8 +47,8 @@ traindata = next(
     )
 )
 
-if device == "cpu":
-    traindata = (traindata[0].float(), traindata[1])
+# if device == "cpu":
+#     traindata = (traindata[0].float(), traindata[1])
 
 trainloader = DataLoader(TensorDataset(*traindata), shuffle=False)
 
@@ -63,6 +64,12 @@ if device == "cuda":
 layer_collection = LayerCollection.from_model(resnet)
 v = random_pvector(
     layer_collection, device=device, dtype=next(resnet.parameters()).dtype
+)
+pfmap = random_pfmap(
+    layer_collection,
+    output_size=(10, 3),
+    device=device,
+    dtype=next(resnet.parameters()).dtype,
 )
 
 print(f"{layer_collection.numel()} parameters")
@@ -98,6 +105,11 @@ def perform_timing():
         F.mv(v)
         time_end = time.time()
         timings[repr.__name__]["Mv"] = time_end - time_start
+
+        time_start = time.time()
+        F.mapTMmap(pfmap)
+        time_end = time.time()
+        timings[repr.__name__]["mapTMmap"] = time_end - time_start
 
         time_start = time.time()
         F.vTMv(v)
