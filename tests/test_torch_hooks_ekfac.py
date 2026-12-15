@@ -1,3 +1,5 @@
+from functools import partial
+
 import pytest
 import torch
 from tasks import (
@@ -76,123 +78,152 @@ def test_pspace_ekfac_vs_direct():
 
         generator = TorchHooksJacobianBackend(model=model, function=function)
 
-        M_ekfac = PMatEKFAC(generator=generator, examples=loader, layer_collection=lc)
-        v = random_pvector(lc, device=device, dtype=torch.double)
+        def svd(x):
+            U, s, _ = torch.linalg.svd(x)
+            return s, U
 
-        # the second time we will have called update_diag
-        for i in range(2):
-            M_ekfac_torch = M_ekfac.to_torch()
+        def svd_lowrank(x):
+            U, s, _ = torch.svd_lowrank(x, q=max(3, x.shape[1] - 10))
+            return s, U
 
-            vTMv_direct = torch.dot(
-                torch.mv(M_ekfac_torch, v.to_torch()),
-                v.to_torch(),
-            )
-            vTMv_ekfac = M_ekfac.vTMv(v)
-            check_ratio(vTMv_direct, vTMv_ekfac)
+        eigendecompositions = [
+            ("eigh", torch.linalg.eigh),
+            ("svd", svd),
+            ("svd_lowrank", svd_lowrank),
+        ]
 
-            trace_ekfac = M_ekfac.trace()
-            trace_direct = torch.trace(M_ekfac_torch)
-            check_ratio(trace_direct, trace_ekfac)
-
-            # Test norm
-            for ord in ["fro", 2, -2]:
-                norm_direct = torch.linalg.norm(M_ekfac_torch, ord=ord)
-                norm_ekfac = M_ekfac.norm(ord=ord)
-                torch.testing.assert_close(norm_ekfac, norm_direct)
-
-            with pytest.raises(RuntimeError):
-                M_ekfac.norm("prout")
-
-            mv_direct = torch.mv(M_ekfac_torch, v.to_torch())
-            mv_ekfac = M_ekfac.mv(v)
-            torch.testing.assert_close(mv_direct, mv_ekfac.to_torch())
-
-            # Test pow
-            torch.testing.assert_close(
-                (M_ekfac**2).to_torch(),
-                torch.mm(M_ekfac_torch, M_ekfac_torch),
-            )
-            torch.testing.assert_close(
-                torch.mm(
-                    (M_ekfac ** (1 / 3)).to_torch(),
-                    (M_ekfac ** (2 / 3)).to_torch(),
-                ),
-                M_ekfac_torch,
-            )
-
-            # Test inverse
-            regul = 1e-6
-            M_inv = M_ekfac.inv(regul=regul)
-            v_back = M_inv.mv(mv_ekfac + regul * v)
-            torch.testing.assert_close(v.to_torch(), v_back.to_torch())
-
-            # Test pinv
-            M_inv = M_ekfac.pinv(atol=regul)
-            torch.testing.assert_close(
-                M_inv.mv(v).to_torch(),
-                M_ekfac.solve(v, regul=regul, solve="lstsq").to_torch(),
-            )
-
-            # Test solve with vector
-            v_back = M_ekfac.solve(mv_ekfac + regul * v, regul=regul)
-            torch.testing.assert_close(v.to_torch(), v_back.to_torch())
-
-            # Test solve with jacobian
-            # TODO imp
-            c = 1.678
-            stacked_mv = torch.stack([c**i * mv_direct for i in range(6)]).reshape(
-                2, 3, -1
-            )
-            stacked_v = torch.stack([c**i * v.to_torch() for i in range(6)]).reshape(
-                2, 3, -1
-            )
-            jaco = PFMapDense(
+        for eigendecomposition, eigendecomposition_fn in eigendecompositions:
+            M_ekfac = PMatEKFAC(
                 generator=generator,
-                data=stacked_mv + regul * stacked_v,
+                examples=loader,
                 layer_collection=lc,
+                eigendecomposition=eigendecomposition_fn,
             )
-            J_back = M_ekfac.solve(jaco, regul=regul)
-            torch.testing.assert_close(
-                stacked_v,
-                J_back.to_torch(),
-            )
+            v = random_pvector(lc, device=device, dtype=torch.double)
 
-            # Test solve lstsq with jacobian, against torch.linalg.lstsq
-            # on the dense matrix
-            max_eval = M_ekfac.norm(ord=2)
+            # the second time we will have called update_diag
+            for i in range(2):
+                M_ekfac_torch = M_ekfac.to_torch()
 
-            torch.testing.assert_close(
-                torch.linalg.lstsq(
+                vTMv_direct = torch.dot(
+                    torch.mv(M_ekfac_torch, v.to_torch()),
+                    v.to_torch(),
+                )
+                vTMv_ekfac = M_ekfac.vTMv(v)
+                check_ratio(vTMv_direct, vTMv_ekfac)
+
+                trace_ekfac = M_ekfac.trace()
+                trace_direct = torch.trace(M_ekfac_torch)
+                check_ratio(trace_direct, trace_ekfac)
+
+                # Test norm
+                for ord in ["fro", 2]:
+                    norm_direct = torch.linalg.norm(M_ekfac_torch, ord=ord)
+                    norm_ekfac = M_ekfac.norm(ord=ord)
+                    torch.testing.assert_close(norm_ekfac, norm_direct)
+                for ord in [-2]:
+                    if eigendecomposition in ["eigh", "svd"]:
+                        norm_direct = torch.linalg.norm(M_ekfac_torch, ord=ord)
+                        norm_ekfac = M_ekfac.norm(ord=ord)
+                        torch.testing.assert_close(norm_ekfac, norm_direct)
+
+                with pytest.raises(RuntimeError):
+                    M_ekfac.norm("prout")
+
+                mv_direct = torch.mv(M_ekfac_torch, v.to_torch())
+                mv_ekfac = M_ekfac.mv(v)
+                torch.testing.assert_close(mv_direct, mv_ekfac.to_torch())
+
+                # Test pow
+                torch.testing.assert_close(
+                    (M_ekfac**2).to_torch(),
+                    torch.mm(M_ekfac_torch, M_ekfac_torch),
+                )
+                torch.testing.assert_close(
+                    torch.mm(
+                        (M_ekfac ** (1 / 3)).to_torch(),
+                        (M_ekfac ** (2 / 3)).to_torch(),
+                    ),
                     M_ekfac_torch,
-                    jaco.to_torch().view(-1, M_ekfac.size(0)).t(),
-                    rcond=regul,
-                    driver="gelsd",
-                )[0],
-                M_ekfac.solve(jaco, regul=regul * max_eval, solve="lstsq")
-                .to_torch()
-                .view(-1, M_ekfac.size(0))
-                .t(),
-            )
+                )
 
-            # Test solve lstsq with vector
-            v_back = M_ekfac.solve(mv_ekfac + regul * v, regul=regul)
-            torch.testing.assert_close(
-                torch.linalg.lstsq(
-                    M_ekfac_torch,
-                    mv_direct,
-                    rcond=regul,
-                    driver="gelsd",
-                )[0],
-                M_ekfac.solve(
-                    mv_ekfac, regul=regul * max_eval, solve="lstsq"
-                ).to_torch(),
-            )
+                # Test inverse
+                regul = 1e-6
 
-            # Test rmul
-            M_mul = 1.23 * M_ekfac
-            torch.testing.assert_close(1.23 * M_ekfac_torch, M_mul.to_torch())
+                if eigendecomposition in ["eigh", "svd"]:
+                    M_inv = M_ekfac.inv(regul=regul)
+                    v_back = M_inv.mv(mv_ekfac + regul * v)
+                    torch.testing.assert_close(v.to_torch(), v_back.to_torch())
 
-            M_ekfac.update_diag(loader)
+                # Test pinv
+                M_inv = M_ekfac.pinv(atol=regul)
+                torch.testing.assert_close(
+                    M_inv.mv(v).to_torch(),
+                    M_ekfac.solve(v, regul=regul, solve="lstsq").to_torch(),
+                )
+
+                # Test solve with vector
+                if eigendecomposition in ["eigh", "svd"]:
+                    v_back = M_ekfac.solve(mv_ekfac + regul * v, regul=regul)
+                    torch.testing.assert_close(v.to_torch(), v_back.to_torch())
+
+                # Test solve with jacobian
+                # TODO imp
+                if eigendecomposition in ["eigh", "svd"]:
+                    c = 1.678
+                    stacked_mv = torch.stack(
+                        [c**i * mv_direct for i in range(6)]
+                    ).reshape(2, 3, -1)
+                    stacked_v = torch.stack(
+                        [c**i * v.to_torch() for i in range(6)]
+                    ).reshape(2, 3, -1)
+                    jaco = PFMapDense(
+                        generator=generator,
+                        data=stacked_mv + regul * stacked_v,
+                        layer_collection=lc,
+                    )
+                    J_back = M_ekfac.solve(jaco, regul=regul)
+                    torch.testing.assert_close(
+                        stacked_v,
+                        J_back.to_torch(),
+                    )
+
+                # Test solve lstsq with jacobian, against torch.linalg.lstsq
+                # on the dense matrix
+                max_eval = M_ekfac.norm(ord=2)
+
+                torch.testing.assert_close(
+                    torch.linalg.lstsq(
+                        M_ekfac_torch,
+                        jaco.to_torch().view(-1, M_ekfac.size(0)).t(),
+                        rcond=regul,
+                        driver="gelsd",
+                    )[0],
+                    M_ekfac.solve(jaco, regul=regul * max_eval, solve="lstsq")
+                    .to_torch()
+                    .view(-1, M_ekfac.size(0))
+                    .t(),
+                )
+
+                # Test solve lstsq with vector
+                v_back = M_ekfac.solve(mv_ekfac + regul * v, regul=regul)
+                torch.testing.assert_close(
+                    torch.linalg.lstsq(
+                        M_ekfac_torch,
+                        mv_direct,
+                        rcond=regul,
+                        driver="gelsd",
+                    )[0],
+                    M_ekfac.solve(
+                        mv_ekfac, regul=regul * max_eval, solve="lstsq"
+                    ).to_torch(),
+                )
+
+                # Test rmul
+                M_mul = 1.23 * M_ekfac
+                torch.testing.assert_close(1.23 * M_ekfac_torch, M_mul.to_torch())
+
+                M_ekfac.update_diag(loader)
 
 
 def test_ekfac_kfac_vs_one_iter_kpsvd():

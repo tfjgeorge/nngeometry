@@ -1089,10 +1089,9 @@ class PMatEKFAC(PMatAbstract):
             dtype=dtype,
         )
         for layer_id, layer in self.layer_collection.layers.items():
-            diag = diags[layer_id]
             start = self.layer_collection.p_pos[layer_id]
-            sAG = diag.numel()
-            M[start : start + sAG, start : start + sAG].add_(
+            numel = layer.numel()
+            M[start : start + numel, start : start + numel].add_(
                 self.get_block_torch(
                     layer_id, layer, split_weight_bias=split_weight_bias
                 )

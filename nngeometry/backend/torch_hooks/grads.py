@@ -202,7 +202,8 @@ class LinearJacobianFactory(JacobianFactory):
             x_kfe = torch.mm(x.view(-1, evecs_a.size(0)), evecs_a)
 
             per_ex_kfe_grad = torch.bmm(
-                gy_kfe.view(*gy_s).transpose(1, 2), x_kfe.view(x_s[0], x_s[1], -1)
+                gy_kfe.view(gy_s[0], gy_s[1], -1).transpose(1, 2),
+                x_kfe.view(x_s[0], x_s[1], -1),
             )
             buffer.add_((per_ex_kfe_grad**2).sum(dim=0).view(-1))
 
@@ -226,7 +227,6 @@ class LinearJacobianFactory(JacobianFactory):
             x = torch.cat([x, torch.ones_like(x[:, :, :1])], dim=2)
         _xx_update_kpsvd_block(buffer_a, x, gy, block_g)
 
-
     @classmethod
     def kpsvd_update_gg(cls, buffer_g, mod, layer, x, gy, block_a):
         bs, xs = x.size(0), x.size(-1)
@@ -236,7 +236,6 @@ class LinearJacobianFactory(JacobianFactory):
         if layer.has_bias():
             x = torch.cat([x, torch.ones_like(x[:, :, :1])], dim=2)
         _gg_update_kpsvd_block(buffer_g, x, gy, block_a)
-
 
     @classmethod
     def quasidiag(cls, buffer_diag, buffer_cross, mod, layer, x, gy):
@@ -319,10 +318,10 @@ class Conv2dJacobianFactory(JacobianFactory):
         # project gy to kfe
         gy = gy.view(bs, gy_s[1], -1).permute(0, 2, 1).contiguous()
         gy_kfe = torch.mm(gy.view(-1, gy_s[1]), evecs_g)
-        gy_kfe = gy_kfe.view(bs, -1, gy_s[1]).permute(0, 2, 1).contiguous()
 
         indiv_gw = torch.bmm(
-            gy_kfe.view(bs, gy_s[1], -1), x_kfe.view(bs, -1, x_kfe.size(1))
+            gy_kfe.view(bs, -1, gy_kfe.size(1)).permute(0, 2, 1).contiguous(),
+            x_kfe.view(bs, -1, x_kfe.size(1)),
         )
         buffer.add_((indiv_gw**2).sum(dim=0).view(-1))
 
@@ -625,12 +624,12 @@ class Conv1dJacobianFactory(JacobianFactory):
         x_kfe = torch.mm(x_unfold, evecs_a)
 
         # project gy to kfe
-        gy = gy.view(bs, gy_s[1], -1).permute(0, 2, 1).contiguous()
+        gy = gy.permute(0, 2, 1).contiguous()
         gy_kfe = torch.mm(gy.view(-1, gy_s[1]), evecs_g)
-        gy_kfe = gy_kfe.view(bs, -1, gy_s[1]).permute(0, 2, 1).contiguous()
 
         indiv_gw = torch.bmm(
-            gy_kfe.view(bs, gy_s[1], -1), x_kfe.view(bs, -1, x_kfe.size(1))
+            gy_kfe.view(bs, -1, gy_kfe.size(1)).permute(0, 2, 1).contiguous(),
+            x_kfe.view(bs, -1, x_kfe.size(1)),
         )
         buffer.add_((indiv_gw**2).sum(dim=0).view(-1))
 
@@ -647,7 +646,7 @@ class Conv1dJacobianFactory(JacobianFactory):
         if layer.has_bias():
             x = torch.cat([x, torch.ones_like(x[:, :, :1])], dim=2)
 
-        gy = gy.flatten(2).transpose(1, 2)
+        gy = gy.transpose(1, 2)
 
         _init_kpsvd_block(buffer_a, buffer_g, x, gy)
 
@@ -662,7 +661,7 @@ class Conv1dJacobianFactory(JacobianFactory):
         ).transpose(1, 2)
         if layer.has_bias():
             x = torch.cat([x, torch.ones_like(x[:, :, :1])], dim=2)
-        gy = gy.flatten(2).transpose(1, 2)
+        gy = gy.transpose(1, 2)
         _xx_update_kpsvd_block(buffer_a, x, gy, block_g)
 
     @classmethod
@@ -676,7 +675,7 @@ class Conv1dJacobianFactory(JacobianFactory):
         ).transpose(1, 2)
         if layer.has_bias():
             x = torch.cat([x, torch.ones_like(x[:, :, :1])], dim=2)
-        gy = gy.flatten(2).transpose(1, 2)
+        gy = gy.transpose(1, 2)
         _gg_update_kpsvd_block(buffer_g, x, gy, block_a)
 
 
@@ -732,7 +731,7 @@ class EmbeddingJacobianFactory(JacobianFactory):
 
         # project gy to kfe
         gy = gy.view(-1, gy_s[2])
-        gy_kfe = torch.mm(gy, evecs_g).view(*gy_s)
+        gy_kfe = torch.mm(gy, evecs_g).view(gy_s[0], gy_s[1], -1)
 
         # per example gradients in KFE
         indiv_gw = torch.bmm(x_kfe.transpose(1, 2), gy_kfe).view(x_s[0], -1)
