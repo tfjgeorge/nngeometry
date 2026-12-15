@@ -958,6 +958,18 @@ class PMatEKFAC(PMatBlockDiag):
         return self.data[layer_id].get_KFE(split_weight_bias=split_weight_bias)
 
 
+class PMatEKFACBlockDiag(PMatEKFAC):
+    """Deprecated compatibility alias for :class:`PMatEKFAC`."""
+
+    def __init__(self, *args, **kwargs):
+        warnings.warn(
+            "PMatEKFACBlockDiag is deprecated; use PMatEKFAC instead.",
+            DeprecationWarning,
+            stacklevel=2,
+        )
+        super().__init__(*args, **kwargs)
+
+
 class PMatImplicit(PMatAbstract):
     """
     PMatImplicit is a very special representation, since
