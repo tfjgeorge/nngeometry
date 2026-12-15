@@ -79,3 +79,15 @@ def test_pmateye():
             torch.zeros((lc.numel(), lc.numel()), dtype=torch.float64),
             pmat_eye2.pinv(atol=10).to_torch(),
         )
+
+
+def test_pmateye_get_device_and_diag():
+    _, lc, _, _, _ = get_conv_bn_task()
+    scaling = torch.tensor(2.5, dtype=torch.float32)
+    pmat_eye = PMatEye(layer_collection=lc, scaling=scaling)
+
+    assert pmat_eye.get_device() == scaling.device
+    torch.testing.assert_close(
+        pmat_eye.get_diag(),
+        torch.full((lc.numel(),), 2.5, dtype=scaling.dtype, device=scaling.device),
+    )
