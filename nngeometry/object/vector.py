@@ -134,9 +134,6 @@ class PVectorBlock:
     def __len__(self):
         return 2 if self.layer.has_bias() else 1
 
-    def __getitem__(self, index):
-        return self.to_tuple()[index]
-
     def __add__(self, other):
         weight = self.weight + other.weight
         if self.layer.has_bias():

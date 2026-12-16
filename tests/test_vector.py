@@ -31,9 +31,9 @@ def test_from_dict_to_pvector():
     d2 = v2.to_dict()
     assert d1.keys() == d2.keys()
     for k in d1.keys():
-        assert torch.norm(d1[k][0] - d2[k][0]) < eps
+        assert torch.norm(d1[k].weight - d2[k].weight) < eps
         if len(d1[k]) == 2:
-            assert torch.norm(d1[k][1] - d2[k][1]) < eps
+            assert torch.norm(d1[k].bias - d2[k].bias) < eps
 
 
 def test_to_flat_dict():
@@ -103,7 +103,7 @@ def test_pvector_block_conversions():
     dense_block = PBlockDense(identity, layer=layer)
     for vector_block in (block, PVectorBlock.from_tensor(dense, layer)):
         result = dense_block.mv(vector_block)
-        for actual, expected in zip(result, vector_block.to_tuple()):
+        for actual, expected in zip(result.to_tuple(), vector_block.to_tuple()):
             torch.testing.assert_close(actual, expected)
 
 
@@ -223,13 +223,13 @@ def test_clone():
 
     for layer_id, layer in pvec.layer_collection.layers.items():
         m = l_to_m[layer_id]
-        assert m.weight is pvec.to_dict()[layer_id][0]
-        assert m.weight is not pvec_clone.to_dict()[layer_id][0]
-        assert torch.norm(m.weight - pvec_clone.to_dict()[layer_id][0]) < eps
+        assert m.weight is pvec.to_dict()[layer_id].weight
+        assert m.weight is not pvec_clone.to_dict()[layer_id].weight
+        assert torch.norm(m.weight - pvec_clone.to_dict()[layer_id].weight) < eps
         if layer.has_bias():
-            assert m.bias is pvec.to_dict()[layer_id][1]
-            assert m.bias is not pvec_clone.to_dict()[layer_id][1]
-            assert torch.norm(m.bias - pvec_clone.to_dict()[layer_id][1]) < eps
+            assert m.bias is pvec.to_dict()[layer_id].bias
+            assert m.bias is not pvec_clone.to_dict()[layer_id].bias
+            assert torch.norm(m.bias - pvec_clone.to_dict()[layer_id].bias) < eps
 
 
 def test_detach():
@@ -244,22 +244,22 @@ def test_detach():
     pvec_clone_dict = pvec_clone.to_dict()
     pvec_dict = pvec.to_dict()
     for layer_id, layer in pvec.layer_collection.layers.items():
-        assert torch.norm(pvec_dict[layer_id][0].grad) > eps
-        assert pvec_clone_dict[layer_id][0].grad is None
-        pvec_dict[layer_id][0].grad.zero_()
+        assert torch.norm(pvec_dict[layer_id].weight.grad) > eps
+        assert pvec_clone_dict[layer_id].weight.grad is None
+        pvec_dict[layer_id].weight.grad.zero_()
         if layer.has_bias():
-            assert torch.norm(pvec_dict[layer_id][1].grad) > eps
-            assert pvec_clone_dict[layer_id][1].grad is None
-            pvec_dict[layer_id][1].grad.zero_()
+            assert torch.norm(pvec_dict[layer_id].bias.grad) > eps
+            assert pvec_clone_dict[layer_id].bias.grad is None
+            pvec_dict[layer_id].bias.grad.zero_()
 
     # second check that detached grad stays at 0 when detaching
     y = torch.tensor(1.0, requires_grad=True)
     loss = torch.norm(pvec.detach().to_torch()) + y
     loss.backward()
     for layer_id, layer in pvec.layer_collection.layers.items():
-        assert torch.norm(pvec_dict[layer_id][0].grad) < eps
+        assert torch.norm(pvec_dict[layer_id].weight.grad) < eps
         if layer.has_bias():
-            assert torch.norm(pvec_dict[layer_id][1].grad) < eps
+            assert torch.norm(pvec_dict[layer_id].bias.grad) < eps
 
     flat_pvec = PVector(pvec.layer_collection, vector_repr=pvec.to_torch())
     detached_flat_pvec = flat_pvec.detach()
