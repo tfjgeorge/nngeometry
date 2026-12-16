@@ -45,7 +45,7 @@ known-first-party = ["nngeometry"]
 [tool.uv-dynamic-versioning]
 vcs = "git"
 style = "pep440"
-format = "{major}.{minor}.{patch}.dev{distance}"
+format-jinja = "{% if distance == 0 %}{{ base }}{% else %}{{ base }}.dev{{ distance }}{% endif %}"
 
 [tool.hatch.version]
 source = "uv-dynamic-versioning"
