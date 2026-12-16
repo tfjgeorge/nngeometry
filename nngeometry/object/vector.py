@@ -475,12 +475,12 @@ class PVector:
             return torch.dot(self.to_torch(), other.to_torch())
         else:
             dot_ = 0
-            for l_id, l in self.layer_collection.layers.items():
-                if l.has_bias():
-                    dot_ += torch.sum(
-                        self.dict_repr[l_id][1] * other.dict_repr[l_id][1]
-                    )
-                dot_ += torch.sum(self.dict_repr[l_id][0] * other.dict_repr[l_id][0])
+            for l_id, layer in self.layer_collection.layers.items():
+                block = self.dict_repr[l_id]
+                other_block = other.dict_repr[l_id]
+                if layer.has_bias():
+                    dot_ += torch.sum(block.bias * other_block.bias)
+                dot_ += torch.sum(block.weight * other_block.weight)
             return dot_
 
     def __matmul__(self, other):
