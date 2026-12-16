@@ -283,6 +283,11 @@ def test_detach():
         if layer.has_bias():
             assert torch.norm(pvec_dict[layer_id][1].grad) < eps
 
+    flat_pvec = PVector(pvec.layer_collection, vector_repr=pvec.to_torch())
+    detached_flat_pvec = flat_pvec.detach()
+    assert not detached_flat_pvec.vector_repr.requires_grad
+    assert torch.equal(detached_flat_pvec.vector_repr, flat_pvec.vector_repr)
+
 
 def test_norm():
     model = ConvNet()

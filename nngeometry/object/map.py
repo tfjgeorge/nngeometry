@@ -109,6 +109,11 @@ class PFMapBlock:
 
     @staticmethod
     def _reshape_component(data, parameter_shape):
+        """Match a component to its parameter shape, preserving leading dims.
+
+        Already-shaped data is returned unchanged; flattened data is reshaped
+        when its last dimension has the right number of elements.
+        """
         if data.shape[-len(parameter_shape) :] == parameter_shape:
             return data
         if data.shape[-1] != torch.Size(parameter_shape).numel():
@@ -176,9 +181,6 @@ class PFMapBlock:
 
     def __len__(self):
         return 2 if self.layer.has_bias() else 1
-
-    def __iter__(self):
-        return iter(self.to_tuple())
 
 
 class PFMapDense(PFMap, AdjointMixin):
@@ -282,9 +284,7 @@ class PFMapDense(PFMap, AdjointMixin):
                 -1, *layer.weight.size
             )
             if layer.has_bias():
-                flat_dict[layer_id + ".bias"] = block.bias.reshape(
-                    -1, *layer.bias.size
-                )
+                flat_dict[layer_id + ".bias"] = block.bias.reshape(-1, *layer.bias.size)
         return flat_dict
 
     def from_dict(layer_collection, generator, data_dict):

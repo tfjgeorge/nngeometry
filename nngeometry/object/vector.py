@@ -134,9 +134,6 @@ class PVectorBlock:
     def __len__(self):
         return 2 if self.layer.has_bias() else 1
 
-    def __iter__(self):
-        return iter(self.to_tuple())
-
     def __getitem__(self, index):
         return self.to_tuple()[index]
 
@@ -324,7 +321,7 @@ class PVector:
         elif self.vector_repr is not None:
             return self._flat_to_dict()
         else:
-            return NotImplementedError
+            raise NotImplementedError
 
     def to_flat_dict(self):
         flat_dict = {}
@@ -378,9 +375,9 @@ class PVector:
         if self.dict_repr is not None:
             sum_p = 0
             for l_id, layer in self.layer_collection.layers.items():
-                sum_p += (self.dict_repr[l_id].weight**p).sum()
+                sum_p += (self.dict_repr[l_id].weight ** p).sum()
                 if layer.has_bias():
-                    sum_p += (self.dict_repr[l_id].bias**p).sum()
+                    sum_p += (self.dict_repr[l_id].bias ** p).sum()
             return sum_p ** (1 / p)
         else:
             return torch.norm(self.vector_repr, p=p)
