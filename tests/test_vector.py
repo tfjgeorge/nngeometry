@@ -46,9 +46,10 @@ def test_pvector_block_conversions():
     dense = torch.cat([weight.reshape(-1), bias.reshape(-1)])
     torch.testing.assert_close(block.to_dense(), dense)
     kfac_dense = torch.cat([weight.reshape(2, -1), bias.unsqueeze(1)], dim=1)
-    torch.testing.assert_close(block.to_dense_kfac(), kfac_dense)
+    torch.testing.assert_close(block.to_dense_homogeneous(), kfac_dense)
     torch.testing.assert_close(
-        PVectorBlock.from_tensor_kfac(kfac_dense, layer).to_dense_kfac(), kfac_dense
+        PVectorBlock.from_tensor_homogeneous(kfac_dense, layer).to_dense_homogeneous(),
+        kfac_dense,
     )
     torch.testing.assert_close(PVectorBlock.from_tensor(dense, layer).to_dense(), dense)
     padded_dense = torch.cat([torch.zeros(2), dense, torch.ones(1)])
@@ -73,13 +74,13 @@ def test_pvector_block_conversions():
     no_bias_block = PVectorBlock((no_bias_weight,), layer=no_bias_layer)
     torch.testing.assert_close(no_bias_block.to_dense(), no_bias_weight.reshape(-1))
     torch.testing.assert_close(
-        no_bias_block.to_dense_kfac(), no_bias_weight.reshape(2, -1)
+        no_bias_block.to_dense_homogeneous(), no_bias_weight.reshape(2, -1)
     )
     torch.testing.assert_close(
-        PVectorBlock.from_tensor_kfac(
-            no_bias_block.to_dense_kfac(), no_bias_layer
-        ).to_dense_kfac(),
-        no_bias_block.to_dense_kfac(),
+        PVectorBlock.from_tensor_homogeneous(
+            no_bias_block.to_dense_homogeneous(), no_bias_layer
+        ).to_dense_homogeneous(),
+        no_bias_block.to_dense_homogeneous(),
     )
 
     identity = torch.eye(layer.numel())

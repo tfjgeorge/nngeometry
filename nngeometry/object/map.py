@@ -153,9 +153,9 @@ class PFMapDense(PFMap, AdjointMixin):
     def iter_by_layer(self):
         layer_collection = self.layer_collection
         for layer_id, layer in layer_collection.layers.items():
-            yield layer_id, layer, self.to_torch_layer(layer_id)
+            yield layer_id, layer, self.to_layer_block(layer_id)
 
-    def to_torch_layer(self, layer_id):
+    def to_layer_block(self, layer_id):
         start = self.layer_collection.p_pos[layer_id]
         layer = self.layer_collection.layers[layer_id]
         w = self.data[:, :, start : start + layer.weight.numel()].view(

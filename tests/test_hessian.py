@@ -71,13 +71,13 @@ def test_hessian_vs_FIM(representation):
         f_mmap = F.mmap(x)
         for layer_id, layer in lc.layers.items():
             torch.testing.assert_close(
-                h_mmap.to_torch_layer(layer_id)[0] / n_examples,
-                f_mmap.to_torch_layer(layer_id)[0],
+                h_mmap.to_layer_block(layer_id)[0] / n_examples,
+                f_mmap.to_layer_block(layer_id)[0],
             )
             if layer.has_bias():
                 torch.testing.assert_close(
-                    h_mmap.to_torch_layer(layer_id)[1] / n_examples,
-                    f_mmap.to_torch_layer(layer_id)[1],
+                    h_mmap.to_layer_block(layer_id)[1] / n_examples,
+                    f_mmap.to_layer_block(layer_id)[1],
                 )
 
 
@@ -119,13 +119,13 @@ def test_Hdense_vs_Himplicit():
         imp_mmap = H_implicit.mmap(x)
         for layer_id, layer in lc.layers.items():
             torch.testing.assert_close(
-                dense_mmap.to_torch_layer(layer_id)[0],
-                imp_mmap.to_torch_layer(layer_id)[0],
+                dense_mmap.to_layer_block(layer_id)[0],
+                imp_mmap.to_layer_block(layer_id)[0],
             )
             if layer.has_bias():
                 torch.testing.assert_close(
-                    dense_mmap.to_torch_layer(layer_id)[1],
-                    imp_mmap.to_torch_layer(layer_id)[1],
+                    dense_mmap.to_layer_block(layer_id)[1],
+                    imp_mmap.to_layer_block(layer_id)[1],
                 )
 
 

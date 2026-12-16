@@ -122,7 +122,7 @@ class TorchFuncJacobianBackend(AbstractBackend):
 
         pfmap_dict = {}
         for layer_id, layer in layer_collection.layers.items():
-            d = pfmap.to_torch_layer(layer_id)
+            d = pfmap.to_layer_block(layer_id)
             if layer.has_bias():
                 pfmap_dict[layer_id + ".weight"] = d[0].view(-1, *layer.weight.size)
                 pfmap_dict[layer_id + ".bias"] = d[1].view(-1, *layer.bias.size)

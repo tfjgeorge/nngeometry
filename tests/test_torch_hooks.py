@@ -946,22 +946,22 @@ def test_jacobian_pimplicit_vs_pdense():
             imp_mmap_sum = PMat_implicit_sum.mmap(x)
             for layer_id, layer in lc.layers.items():
                 torch.testing.assert_close(
-                    dense_mmap.to_torch_layer(layer_id)[0],
-                    imp_mmap.to_torch_layer(layer_id)[0],
+                    dense_mmap.to_layer_block(layer_id)[0],
+                    imp_mmap.to_layer_block(layer_id)[0],
                 )
                 if layer.has_bias():
                     torch.testing.assert_close(
-                        dense_mmap.to_torch_layer(layer_id)[1],
-                        imp_mmap.to_torch_layer(layer_id)[1],
+                        dense_mmap.to_layer_block(layer_id)[1],
+                        imp_mmap.to_layer_block(layer_id)[1],
                     )
                 torch.testing.assert_close(
-                    dense_mmap_sum.to_torch_layer(layer_id)[0],
-                    imp_mmap_sum.to_torch_layer(layer_id)[0],
+                    dense_mmap_sum.to_layer_block(layer_id)[0],
+                    imp_mmap_sum.to_layer_block(layer_id)[0],
                 )
                 if layer.has_bias():
                     torch.testing.assert_close(
-                        dense_mmap_sum.to_torch_layer(layer_id)[1],
-                        imp_mmap_sum.to_torch_layer(layer_id)[1],
+                        dense_mmap_sum.to_layer_block(layer_id)[1],
+                        imp_mmap_sum.to_layer_block(layer_id)[1],
                     )
 
         # Test mapTMmap

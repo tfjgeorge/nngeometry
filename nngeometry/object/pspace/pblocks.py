@@ -246,9 +246,9 @@ class PBlockKFAC(PBlock):
 
     def mv(self, vector):
         a, g = (self.g, self.a) if self.layer.transposed else (self.a, self.g)
-        values = vector.to_dense_kfac()
+        values = vector.to_dense_homogeneous()
         result = torch.mm(torch.mm(g, values), a)
-        return PVectorBlock.from_tensor_kfac(result, layer=self.layer)
+        return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
 
     def solvePVec(self, vector, regul=1e-8, solve="default", use_pi=True):
         if solve not in ("default", "solve"):
@@ -266,14 +266,14 @@ class PBlockKFAC(PBlock):
             g.size(0), device=g.device, dtype=g.dtype
         )
 
-        values = vector.to_dense_kfac()
+        values = vector.to_dense_homogeneous()
         solve_g, _, _, _ = torch.linalg.lstsq(g_reg, values)
         solution, _, _, _ = torch.linalg.lstsq(a_reg, solve_g.t())
         solution = solution.t()
-        return PVectorBlock.from_tensor_kfac(solution, layer=self.layer)
+        return PVectorBlock.from_tensor_homogeneous(solution, layer=self.layer)
 
     def vTMv(self, vector):
-        values = vector.to_dense_kfac()
+        values = vector.to_dense_homogeneous()
         a, g = (self.g, self.a) if self.layer.transposed else (self.a, self.g)
         return torch.sum(torch.mm(torch.mm(g, values), a) * values)
 
@@ -450,17 +450,17 @@ class PBlockEKFAC(PBlock):
         evecs_a, evecs_g = self.evecs
         if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
-        values = vector.to_dense_kfac()
+        values = vector.to_dense_homogeneous()
         projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
         diag = self.diag.reshape(projected.size())
         result = torch.mm(torch.mm(evecs_g, projected * diag), evecs_a.t())
-        return PVectorBlock.from_tensor_kfac(result, layer=self.layer)
+        return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
 
     def vTMv(self, vector):
         evecs_a, evecs_g = self.evecs
         if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
-        values = vector.to_dense_kfac()
+        values = vector.to_dense_homogeneous()
         projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
         return torch.sum(projected.square() * self.diag.reshape(projected.size()))
 
@@ -470,7 +470,7 @@ class PBlockEKFAC(PBlock):
         evecs_a, evecs_g = self.evecs
         if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
-        values = vector.to_dense_kfac()
+        values = vector.to_dense_homogeneous()
         projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
         diag = self.diag.reshape(projected.size())
         if solve == "default":
@@ -478,7 +478,7 @@ class PBlockEKFAC(PBlock):
         else:
             projected = torch.where(diag <= regul, 0, projected / diag)
         result = torch.mm(torch.mm(evecs_g, projected), evecs_a.t())
-        return PVectorBlock.from_tensor_kfac(result, layer=self.layer)
+        return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
 
     def solvePFMap(self, values, regul=1e-8, solve="default"):
         if solve not in ("default", "lstsq"):

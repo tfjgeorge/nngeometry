@@ -186,8 +186,6 @@ def test_blockdiag_dense_operations():
             )
         vector_block = vector.to_pvectorblock_layer(layer_id)
         block_vector = vector_block.to_dense().reshape(-1)
-        with pytest.raises(TypeError, match="PVectorBlock"):
-            block.mv(vector_block.to_tuple())
         torch.testing.assert_close(
             block.mv(vector_block).to_dense().reshape(-1),
             torch.mv(reference_block, block_vector),

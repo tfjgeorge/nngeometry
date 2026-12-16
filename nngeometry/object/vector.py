@@ -74,25 +74,25 @@ class PVectorBlock:
             raise TypeError("data must be a tensor")
         weight_size = layer.weight.numel()
         block_size = weight_size + (layer.bias.numel() if layer.has_bias() else 0)
-        if data.ndim == 0 or start < 0 or start + block_size > data.shape[-1]:
-            raise ValueError("Tensor does not contain the requested layer block")
+
         leading_shape = data.shape[:-1]
-        block = cls.__new__(cls)
-        block.layer = layer
-        block.weight = data[..., start : start + weight_size].reshape(
-            *leading_shape, *layer.weight.size
+        block_tuple = (
+            data[..., start : start + weight_size].reshape(
+                *leading_shape, *layer.weight.size
+            ),
         )
-        block.bias = (
-            data[..., start + weight_size : start + block_size].reshape(
-                *leading_shape, *layer.bias.size
+        if layer.has_bias():
+            block_tuple = (
+                block_tuple[0],
+                data[..., start + weight_size : start + block_size].reshape(
+                    *leading_shape, *layer.bias.size
+                ),
             )
-            if layer.has_bias()
-            else None
-        )
-        return block
+        return PVectorBlock(block_tuple, layer=layer)
 
     @classmethod
-    def from_tensor_kfac(cls, data, layer):
+    def from_tensor_homogeneous(cls, data, layer):
+        """Construct from homogeneous layout used by KFAC operations."""
         if not isinstance(layer, AbstractLayer):
             raise TypeError("layer must be an AbstractLayer instance")
         if not isinstance(data, torch.Tensor):
@@ -101,16 +101,15 @@ class PVectorBlock:
         row_size = layer.weight.numel() // weight_shape[0]
         expected_width = row_size + (1 if layer.has_bias() else 0)
         if data.ndim != 2 or data.shape != (weight_shape[0], expected_width):
-            raise ValueError("KFAC tensor shape does not match layer parameters")
-        block = cls.__new__(cls)
-        block.layer = layer
+            raise ValueError("Homogeneous tensor shape does not match layer parameters")
         if layer.has_bias():
-            block.weight = data[:, :-1].reshape(*layer.weight.size)
-            block.bias = data[:, -1].reshape(*layer.bias.size)
+            block_tuple = (
+                data[:, :-1].reshape(*layer.weight.size),
+                data[:, -1].reshape(*layer.bias.size),
+            )
         else:
-            block.weight = data.reshape(*layer.weight.size)
-            block.bias = None
-        return block
+            block_tuple = (data.reshape(*layer.weight.size),)
+        return PVectorBlock(block_tuple, layer=layer)
 
     def to_tuple(self):
         return (self.weight, self.bias) if self.layer.has_bias() else (self.weight,)
@@ -123,7 +122,8 @@ class PVectorBlock:
             parts.append(self.bias.reshape(*self.bias.shape[: -len(bias_shape)], -1))
         return torch.cat(parts, dim=-1)
 
-    def to_dense_kfac(self):
+    def to_dense_homogeneous(self):
+        """Return homogeneous layout used by KFAC operations."""
         weight = self.weight.reshape(self.weight.shape[0], -1)
         return (
             torch.cat([weight, self.bias.unsqueeze(1)], dim=1)
@@ -311,7 +311,7 @@ class PVector:
                 dict_repr[layer_id] = PVectorBlock((w,), layer=layer)
         return dict_repr
 
-    def to_torch_layer(self, layer_id):
+    def to_layer_block(self, layer_id):
         return self.to_pvectorblock_layer(layer_id).to_tuple()
 
     def to_pvectorblock_layer(self, layer_id):

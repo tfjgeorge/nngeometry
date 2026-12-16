@@ -644,7 +644,7 @@ class PMatBlockDiag(PMatAbstract):
         out_dict = {}
         layer_collection = self.layer_collection.merge(x.layer_collection)
         for layer_id in layer_collection.layers:
-            values = x.to_torch_layer(layer_id)
+            values = x.to_layer_block(layer_id)
             block = self.data[layer_id]
             out_dict[layer_id] = block.solvePFMap(
                 values, regul=regul, solve=solve, **kwargs
@@ -772,7 +772,7 @@ class PMatBlockDiag(PMatAbstract):
         self._operation_hooks()
         results = [
             self.data[layer_id].mapTMmap(
-                pfmap.to_torch_layer(layer_id), reduction=reduction
+                pfmap.to_layer_block(layer_id), reduction=reduction
             )
             for layer_id in self.layer_collection.layers
         ]
