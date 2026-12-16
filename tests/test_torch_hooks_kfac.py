@@ -18,7 +18,7 @@ from utils import angle
 from nngeometry.backend import TorchHooksJacobianBackend
 from nngeometry.layercollection import LayerCollection
 from nngeometry.maths import kronecker
-from nngeometry.object.pspace import PMatBlockDiag, PMatKFAC
+from nngeometry.object import PMatBlockDiag, PMatKFAC
 from nngeometry.object.vector import PVector, random_pvector
 
 if torch.cuda.is_available():

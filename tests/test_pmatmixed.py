@@ -1,11 +1,89 @@
+import warnings
+
+import pytest
 import torch
 from tasks import device, get_conv_bn_task
+from torch.utils.data import DataLoader
 
-from nngeometry.layercollection import Conv2dLayer, LayerCollection, LinearLayer
+from nngeometry.backend import TorchHooksJacobianBackend
+from nngeometry.layercollection import (
+    BatchNorm1dLayer,
+    BatchNorm2dLayer,
+    Conv2dLayer,
+    LayerCollection,
+    LinearLayer,
+)
 from nngeometry.metrics import FIM
 from nngeometry.object.map import PFMapDense, random_pfmap
-from nngeometry.object.pspace import PMatEKFACBlockDiag
+from nngeometry.object.pspace import PMatBlockDiag, PMatEKFAC
+from nngeometry.object.pspace.pblocks import PBlockDense, PBlockEKFAC
 from nngeometry.object.vector import random_pvector
+
+
+class CountingDataLoader(DataLoader):
+    def __iter__(self):
+        self.iterations = getattr(self, "iterations", 0) + 1
+        return super().__iter__()
+
+
+def test_pmatmixed_ekfac_uses_single_loader_pass():
+    loader, lc, _, model, function = get_conv_bn_task()
+    counting_loader = CountingDataLoader(loader.dataset, batch_size=loader.batch_size)
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+
+    pmat = PMatEKFAC(
+        layer_collection=lc,
+        generator=generator,
+        examples=counting_loader,
+        unsupported_layer_representation=PBlockDense,
+    )
+
+    assert counting_loader.iterations == 1
+    assert any(isinstance(block, PBlockEKFAC) for block in pmat.data.values())
+    assert any(isinstance(block, PBlockDense) for block in pmat.data.values())
+    assert set(pmat.evecs) == {
+        layer_id
+        for layer_id, block in pmat.data.items()
+        if isinstance(block, PBlockEKFAC)
+    }
+    assert set(pmat.diags) == set(pmat.evecs)
+
+
+def test_pmatmixed_ekfac_operation_hook_checks_diag_update():
+    loader, lc, _, model, function = get_conv_bn_task()
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    pmat = PMatEKFAC(
+        layer_collection=lc,
+        generator=generator,
+        examples=loader,
+        unsupported_layer_representation=PBlockDense,
+    )
+    assert callable(pmat.update_diag)
+
+    with pytest.warns(UserWarning, match=r"call \.update_diag"):
+        pmat.trace()
+
+    pmat.update_diag(loader)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        pmat.trace()
+
+
+def test_blockdiag_without_ekfac_has_no_update_diag():
+    loader, lc, _, model, function = get_conv_bn_task()
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    pmat = PMatBlockDiag(layer_collection=lc, generator=generator, examples=loader)
+
+    assert not hasattr(pmat, "update_diag")
+
+
+def test_pmat_ekfac_requires_fallback_for_unsupported_layers():
+    loader, lc, _, model, function = get_conv_bn_task()
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+
+    message = r"does not support EKFAC.*unsupported_layer_representation"
+    with pytest.raises(ValueError, match=message):
+        PMatEKFAC(layer_collection=lc, generator=generator, examples=loader)
 
 
 def test_pmatmixed_ekfac():
@@ -14,7 +92,17 @@ def test_pmatmixed_ekfac():
             loader, lc, parameters, model, function = get_task()
 
             pmat_mixed = FIM(
-                model=model, loader=loader, representation=PMatEKFACBlockDiag
+                model=model,
+                loader=loader,
+                representation=PMatEKFAC,
+                unsupported_layer_representation=PBlockDense,
+            )
+            assert isinstance(pmat_mixed, PMatBlockDiag)
+            assert any(
+                isinstance(block, PBlockEKFAC) for block in pmat_mixed.data.values()
+            )
+            assert any(
+                isinstance(block, PBlockDense) for block in pmat_mixed.data.values()
             )
 
             dense_torch = pmat_mixed.to_torch()
@@ -22,9 +110,9 @@ def test_pmatmixed_ekfac():
             torch.testing.assert_close(torch.trace(dense_torch), pmat_mixed.trace())
 
             # Test norm
-            for ord in ["fro", 2, -2]:
-                norm_direct = torch.linalg.norm(dense_torch, ord=ord)
-                norm_mixed = pmat_mixed.norm(ord=ord)
+            for norm_order in ["fro", 2, -2]:
+                norm_direct = torch.linalg.norm(dense_torch, ord=norm_order)
+                norm_mixed = pmat_mixed.norm(ord=norm_order)
                 torch.testing.assert_close(norm_mixed, norm_direct)
 
             x = 2
@@ -111,7 +199,7 @@ def test_pmatmixed_onlyekfac():
             pmat_mixed = FIM(
                 model=model,
                 loader=loader,
-                representation=PMatEKFACBlockDiag,
+                representation=PMatEKFAC,
                 layer_collection=lc_restricted,
             )
             v = random_pvector(lc_restricted)

@@ -485,7 +485,9 @@ def test_jacobian_pdense():
             dw = random_pvector(layer_collection=lc, device=device)
 
             # Test get_diag
-            check_tensors(torch.diag(PMat_dense.to_torch()), PMat_dense.get_diag())
+            torch.testing.assert_close(
+                torch.diag(PMat_dense.to_torch()), PMat_dense.get_diag()
+            )
 
             # Test frobenius
             frob_PMat = PMat_dense.norm()
@@ -511,16 +513,24 @@ def test_jacobian_pdense():
 
             # Test solve
             # NB: regul is high since the matrix is not full rank
-            regul = 1e-3
+            regul = 1e-2 * PMat_dense.trace() / PMat_dense.size(0)
             Mv_torch = torch.mv(PMat_dense.to_torch(), dw.to_torch())
             Mv_regul = PVector(
                 layer_collection=lc, vector_repr=Mv_torch + regul * dw.to_torch()
             )
             dw_solve = PMat_dense.solve(Mv_regul, regul=regul)
-            check_tensors(
+            torch.testing.assert_close(
                 dw.to_torch(),
                 dw_solve.to_torch(),
-                eps=5e-3,
+            )
+
+            PMat_dense.compute_eigendecomposition()
+            dw_solve = PMat_dense.solve(
+                Mv_regul, regul=regul, solve="eigendecomposition"
+            )
+            torch.testing.assert_close(
+                dw.to_torch(),
+                dw_solve.to_torch(),
             )
 
             # Test solve with jacobian
@@ -539,17 +549,17 @@ def test_jacobian_pdense():
             )
             J_back = PMat_dense.solve(jaco, regul=regul)
 
-            check_tensors(
+            torch.testing.assert_close(
                 stacked_v,
                 J_back.to_torch(),
             )
 
             # Test inv
+            print(get_task, regul, PMat_dense.trace(), PMat_dense.size())
             PMat_inv = PMat_dense.inv(regul=regul)
-            check_tensors(
+            torch.testing.assert_close(
                 dw.to_torch(),
                 PMat_inv.mv(PMat_dense.mv(dw) + regul * dw).to_torch(),
-                eps=5e-3,
             )
 
             # Test add, sub, rmul
@@ -563,15 +573,15 @@ def test_jacobian_pdense():
                 generator=generator, examples=loader, layer_collection=lc
             )
 
-            check_tensors(
+            torch.testing.assert_close(
                 PMat_dense.to_torch() + PMat_dense2.to_torch(),
                 (PMat_dense + PMat_dense2).to_torch(),
             )
-            check_tensors(
+            torch.testing.assert_close(
                 PMat_dense.to_torch() - PMat_dense2.to_torch(),
                 (PMat_dense - PMat_dense2).to_torch(),
             )
-            check_tensors(
+            torch.testing.assert_close(
                 1.23 * PMat_dense.to_torch(),
                 (1.23 * PMat_dense).to_torch(),
             )

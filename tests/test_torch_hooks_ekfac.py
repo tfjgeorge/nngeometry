@@ -13,6 +13,7 @@ from utils import check_ratio
 from nngeometry.backend import TorchHooksJacobianBackend
 from nngeometry.object.map import PFMapDense
 from nngeometry.object.pspace import PMatBlockDiag, PMatEKFAC, PMatKFAC
+from nngeometry.object.pspace.pblocks import PBlockEKFAC
 from nngeometry.object.vector import random_pvector
 
 
@@ -77,6 +78,8 @@ def test_pspace_ekfac_vs_direct():
         generator = TorchHooksJacobianBackend(model=model, function=function)
 
         M_ekfac = PMatEKFAC(generator=generator, examples=loader, layer_collection=lc)
+        assert isinstance(M_ekfac, PMatBlockDiag)
+        assert all(isinstance(block, PBlockEKFAC) for block in M_ekfac.data.values())
         v = random_pvector(lc, device=device, dtype=torch.double)
 
         # the second time we will have called update_diag
@@ -151,6 +154,17 @@ def test_pspace_ekfac_vs_direct():
                 data=stacked_mv + regul * stacked_v,
                 layer_collection=lc,
             )
+            jaco_dense = jaco.to_torch().reshape(-1, M_ekfac.size(0))
+            mapTMmap_direct = (
+                ((jaco_dense @ M_ekfac_torch) * jaco_dense).sum(dim=-1).reshape(2, 3)
+            )
+            torch.testing.assert_close(
+                M_ekfac.mapTMmap(jaco, reduction="diag"), mapTMmap_direct
+            )
+            torch.testing.assert_close(
+                M_ekfac.mapTMmap(jaco, reduction="sum"), mapTMmap_direct.sum(dim=0)
+            )
+
             J_back = M_ekfac.solve(jaco, regul=regul)
             torch.testing.assert_close(
                 stacked_v,
