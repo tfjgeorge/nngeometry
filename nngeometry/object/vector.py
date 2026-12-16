@@ -114,7 +114,7 @@ class PVectorBlock:
     def to_tuple(self):
         return (self.weight, self.bias) if self.layer.has_bias() else (self.weight,)
 
-    def to_dense(self):
+    def to_torch(self):
         weight_shape = self.layer.weight.size
         parts = [self.weight.reshape(*self.weight.shape[: -len(weight_shape)], -1)]
         if self.layer.has_bias():
@@ -122,7 +122,7 @@ class PVectorBlock:
             parts.append(self.bias.reshape(*self.bias.shape[: -len(bias_shape)], -1))
         return torch.cat(parts, dim=-1)
 
-    def to_dense_homogeneous(self):
+    def to_torch_homogeneous(self):
         """Return homogeneous layout used by KFAC operations."""
         weight = self.weight.reshape(self.weight.shape[0], -1)
         return (
@@ -131,17 +131,11 @@ class PVectorBlock:
             else weight
         )
 
-    def to_torch(self):
-        return self.to_dense()
-
     def __len__(self):
         return 2 if self.layer.has_bias() else 1
 
     def __iter__(self):
         return iter(self.to_tuple())
-
-    def __getitem__(self, index):
-        return self.to_tuple()[index]
 
 
 def random_fvector(n_samples, n_output=1, device=None):
@@ -290,7 +284,7 @@ class PVector:
     def _dict_to_flat(self):
         parts = []
         for layer_id, layer in self.layer_collection.layers.items():
-            parts.append(self.dict_repr[layer_id].to_dense().view(-1))
+            parts.append(self.dict_repr[layer_id].to_torch().view(-1))
         return torch.cat(parts)
 
     def _flat_to_dict(self):

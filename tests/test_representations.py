@@ -185,9 +185,9 @@ def test_blockdiag_dense_operations():
                 torch.linalg.norm(reference_block, ord=order),
             )
         vector_block = vector.to_pvectorblock_layer(layer_id)
-        block_vector = vector_block.to_dense().reshape(-1)
+        block_vector = vector_block.to_torch().reshape(-1)
         torch.testing.assert_close(
-            block.mv(vector_block).to_dense().reshape(-1),
+            block.mv(vector_block).to_torch().reshape(-1),
             torch.mv(reference_block, block_vector),
         )
         torch.testing.assert_close(
@@ -200,12 +200,12 @@ def test_blockdiag_dense_operations():
             dtype=reference_block.dtype,
         )
         torch.testing.assert_close(
-            block.solvePVec(vector_block, regul=1e-3).to_dense().reshape(-1),
+            block.solvePVec(vector_block, regul=1e-3).to_torch().reshape(-1),
             torch.linalg.solve(regularized_block, block_vector),
         )
         torch.testing.assert_close(
             block.solvePVec(vector_block, regul=1e-3, solve=torch.linalg.solve)
-            .to_dense()
+            .to_torch()
             .reshape(-1),
             torch.linalg.solve(regularized_block, block_vector),
         )

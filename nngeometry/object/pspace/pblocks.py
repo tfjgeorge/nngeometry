@@ -4,6 +4,7 @@ import torch
 
 from nngeometry.layercollection import LayerCollection
 from nngeometry.maths import kronecker
+from nngeometry.object.map import PFMapBlock
 from nngeometry.object.vector import PVectorBlock
 
 
@@ -46,10 +47,10 @@ class PBlock(ABC):
 
     def solvePFMap(self, values, regul=1e-8, solve="solve", **kwargs):
         weight_shape = self.layer.weight.size
-        leading_shape = values[0].shape[: -len(weight_shape)]
-        flattened_weight = values[0].reshape(-1, *weight_shape)
+        leading_shape = values.weight.shape[: -len(weight_shape)]
+        flattened_weight = values.weight.reshape(-1, *weight_shape)
         flattened_bias = (
-            values[1].reshape(-1, *self.layer.bias.size)
+            values.bias.reshape(-1, *self.layer.bias.size)
             if self.layer.has_bias()
             else None
         )
@@ -69,16 +70,19 @@ class PBlock(ABC):
             )
             for index, weight_part in enumerate(flattened_weight)
         ]
-        return tuple(
+        result = tuple(
             torch.stack([solution[index] for solution in solutions]).reshape(
                 *leading_shape, *solutions[0][index].shape
             )
             for index in range(len(solutions[0]))
         )
+        return PFMapBlock(result, layer=self.layer)
 
     def mapTMmap(self, values, reduction="sum"):
-        leading_shape = values[0].shape[:2]
-        flattened_values = [value.reshape(-1, *value.shape[2:]) for value in values]
+        leading_shape = values.weight.shape[:2]
+        flattened_values = [
+            value.reshape(-1, *value.shape[2:]) for value in values.to_tuple()
+        ]
         quadratic = torch.stack(
             [
                 self.vTMv(
@@ -128,11 +132,11 @@ class PBlockDense(PBlock):
         return self.data.device
 
     def mv(self, vector):
-        result = torch.mv(self.data, vector.to_dense().reshape(-1))
+        result = torch.mv(self.data, vector.to_torch().reshape(-1))
         return PVectorBlock.from_tensor(result, layer=self.layer)
 
     def vTMv(self, vector):
-        values = vector.to_dense().reshape(-1)
+        values = vector.to_torch().reshape(-1)
         return torch.dot(torch.mv(self.data, values), values)
 
     def solvePVec(self, vector, regul=1e-8, solve="solve"):
@@ -146,7 +150,7 @@ class PBlockDense(PBlock):
             self.data.size(0), device=self.data.device, dtype=self.data.dtype
         )
         leading_shape = vector.weight.shape[: -len(self.layer.weight.size)]
-        values = vector.to_dense().reshape(-1, self.data.size(0))
+        values = vector.to_torch().reshape(-1, self.data.size(0))
         solution = solve_fn(regularized, values.t()).t()
         dense_solution = solution.reshape(*leading_shape, self.data.size(0))
         return PVectorBlock.from_tensor(dense_solution, layer=self.layer)
@@ -246,7 +250,7 @@ class PBlockKFAC(PBlock):
 
     def mv(self, vector):
         a, g = (self.g, self.a) if self.layer.transposed else (self.a, self.g)
-        values = vector.to_dense_homogeneous()
+        values = vector.to_torch_homogeneous()
         result = torch.mm(torch.mm(g, values), a)
         return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
 
@@ -266,14 +270,14 @@ class PBlockKFAC(PBlock):
             g.size(0), device=g.device, dtype=g.dtype
         )
 
-        values = vector.to_dense_homogeneous()
+        values = vector.to_torch_homogeneous()
         solve_g, _, _, _ = torch.linalg.lstsq(g_reg, values)
         solution, _, _, _ = torch.linalg.lstsq(a_reg, solve_g.t())
         solution = solution.t()
         return PVectorBlock.from_tensor_homogeneous(solution, layer=self.layer)
 
     def vTMv(self, vector):
-        values = vector.to_dense_homogeneous()
+        values = vector.to_torch_homogeneous()
         a, g = (self.g, self.a) if self.layer.transposed else (self.a, self.g)
         return torch.sum(torch.mm(torch.mm(g, values), a) * values)
 
@@ -450,7 +454,7 @@ class PBlockEKFAC(PBlock):
         evecs_a, evecs_g = self.evecs
         if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
-        values = vector.to_dense_homogeneous()
+        values = vector.to_torch_homogeneous()
         projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
         diag = self.diag.reshape(projected.size())
         result = torch.mm(torch.mm(evecs_g, projected * diag), evecs_a.t())
@@ -460,7 +464,7 @@ class PBlockEKFAC(PBlock):
         evecs_a, evecs_g = self.evecs
         if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
-        values = vector.to_dense_homogeneous()
+        values = vector.to_torch_homogeneous()
         projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
         return torch.sum(projected.square() * self.diag.reshape(projected.size()))
 
@@ -470,7 +474,7 @@ class PBlockEKFAC(PBlock):
         evecs_a, evecs_g = self.evecs
         if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
-        values = vector.to_dense_homogeneous()
+        values = vector.to_torch_homogeneous()
         projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
         diag = self.diag.reshape(projected.size())
         if solve == "default":
@@ -486,20 +490,19 @@ class PBlockEKFAC(PBlock):
         evecs_a, evecs_g = self.evecs
         if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
-        shape = values[0].size()
-        weight = values[0].view(shape[0], shape[1], shape[2], -1)
-        if self.layer.has_bias():
-            weight = torch.cat([weight, values[1].unsqueeze(3)], dim=3)
-        projected = torch.einsum("ijkl,ka,lb->ijab", weight, evecs_g, evecs_a)
-        diag = self.diag.reshape(1, 1, *projected.shape[-2:])
+        values_homogeneous = values.to_torch_homogeneous()
+        projected = torch.einsum(
+            "...kl,ka,lb->...ab", values_homogeneous, evecs_g, evecs_a
+        )
+        diag = self.diag.reshape(*([1] * (projected.ndim - 2)), *projected.shape[-2:])
         if solve == "default":
             projected = projected / (diag + regul)
         else:
             projected = torch.where(diag <= regul, 0, projected / diag)
-        result = torch.einsum("ijkl,ak,bl->ijab", projected, evecs_g, evecs_a)
-        if self.layer.has_bias():
-            return result[:, :, :, :-1].contiguous(), result[:, :, :, -1].contiguous()
-        return (result,)
+        result = torch.einsum(
+            "...ab,ka,lb->...kl", projected, evecs_g, evecs_a
+        )
+        return PFMapBlock.from_tensor_homogeneous(result, layer=self.layer)
 
     def pow(self, power, regul=1e-8, impl="default"):
         if impl == "default":
@@ -514,13 +517,14 @@ class PBlockEKFAC(PBlock):
         evecs_a, evecs_g = self.evecs
         if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
-        shape = values[0].size()
-        weight = values[0].view(shape[0], shape[1], shape[2], -1)
-        if self.layer.has_bias():
-            weight = torch.cat([weight, values[1].unsqueeze(3)], dim=3)
-        projected = torch.einsum("ijkl,ka,lb->ijab", weight, evecs_g, evecs_a)
-        projected = projected.reshape(shape[0] * shape[1], -1) ** 2
-        quadratic = torch.mv(projected, self.diag.reshape(-1)).view(shape[:2])
+        values_homogeneous = values.to_torch_homogeneous()
+        projected = torch.einsum(
+            "...kl,ka,lb->...ab", values_homogeneous, evecs_g, evecs_a
+        )
+        projected = projected.reshape(-1, self.diag.numel()).square()
+        quadratic = torch.mv(projected, self.diag.reshape(-1)).reshape(
+            *values_homogeneous.shape[:-2]
+        )
         if reduction == "sum":
             return quadratic.sum(dim=0)
         if reduction == "diag":

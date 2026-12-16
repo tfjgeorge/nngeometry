@@ -3,6 +3,7 @@ from abc import ABC, abstractmethod
 import torch
 
 from nngeometry.backend.dummy import DummyGenerator
+from nngeometry.layercollection import AbstractLayer
 from nngeometry.object.vector import FVector, PVector, random_pvector
 
 
@@ -64,6 +65,120 @@ class PFMapAdjoint:
 
     def adjoint(self):
         return self.pfmap
+
+
+class PFMapBlock:
+    """A PFMap block containing one layer's weight and bias components."""
+
+    def __init__(self, data, layer):
+        if not isinstance(layer, AbstractLayer):
+            raise TypeError("layer must be an AbstractLayer instance")
+        self.layer = layer
+
+        if isinstance(data, PFMapBlock):
+            self.weight = data.weight
+            self.bias = data.bias
+        elif isinstance(data, torch.Tensor):
+            weight_size = layer.weight.numel()
+            block_size = weight_size + (layer.bias.numel() if layer.has_bias() else 0)
+            if data.shape[-1] != block_size:
+                raise ValueError("Dense tensor width does not match layer parameters")
+            leading_shape = data.shape[:-1]
+            self.weight = data[..., :weight_size].reshape(
+                *leading_shape, *layer.weight.size
+            )
+            self.bias = (
+                data[..., weight_size:block_size].reshape(
+                    *leading_shape, *layer.bias.size
+                )
+                if layer.has_bias()
+                else None
+            )
+        elif isinstance(data, (tuple, list)):
+            expected_parts = 2 if layer.has_bias() else 1
+            if len(data) != expected_parts:
+                raise ValueError(f"Expected {expected_parts} layer map components")
+            self.weight = self._reshape_component(data[0], layer.weight.size)
+            self.bias = (
+                self._reshape_component(data[1], layer.bias.size)
+                if layer.has_bias()
+                else None
+            )
+        else:
+            raise TypeError("data must be a tuple, list, tensor, or PFMapBlock")
+
+    @staticmethod
+    def _reshape_component(data, parameter_shape):
+        if data.shape[-len(parameter_shape) :] == parameter_shape:
+            return data
+        if data.shape[-1] != torch.Size(parameter_shape).numel():
+            raise ValueError("Layer map component shape does not match parameters")
+        leading_shape = data.shape[:-1]
+        return data.reshape(*leading_shape, *parameter_shape)
+
+    @classmethod
+    def from_tensor(cls, data, layer, start=0):
+        if not isinstance(layer, AbstractLayer):
+            raise TypeError("layer must be an AbstractLayer instance")
+        if not isinstance(data, torch.Tensor):
+            raise TypeError("data must be a tensor")
+        weight_size = layer.weight.numel()
+        block_size = weight_size + (layer.bias.numel() if layer.has_bias() else 0)
+        block_data = data[..., start : start + block_size]
+        if block_data.shape[-1] != block_size:
+            raise ValueError("Dense tensor does not contain a complete layer block")
+        return cls(block_data, layer=layer)
+
+    @classmethod
+    def from_tensor_homogeneous(cls, data, layer):
+        """Construct from the homogeneous layout used by KFAC operations."""
+        if not isinstance(layer, AbstractLayer):
+            raise TypeError("layer must be an AbstractLayer instance")
+        if not isinstance(data, torch.Tensor):
+            raise TypeError("data must be a tensor")
+        weight_shape = layer.weight.size
+        row_size = layer.weight.numel() // weight_shape[0]
+        expected_width = row_size + (1 if layer.has_bias() else 0)
+        if data.ndim < 2 or data.shape[-2:] != (weight_shape[0], expected_width):
+            raise ValueError("Homogeneous tensor shape does not match layer parameters")
+
+        leading_shape = data.shape[:-2]
+        if layer.has_bias():
+            weight = data[..., :-1].reshape(*leading_shape, *weight_shape)
+            bias = data[..., -1].reshape(*leading_shape, *layer.bias.size)
+            return cls((weight, bias), layer=layer)
+        weight = data.reshape(*leading_shape, *weight_shape)
+        return cls((weight,), layer=layer)
+
+    def to_tuple(self):
+        return (self.weight, self.bias) if self.layer.has_bias() else (self.weight,)
+
+    def to_torch(self):
+        weight = self.weight.reshape(
+            *self.weight.shape[: -len(self.layer.weight.size)], -1
+        )
+        if not self.layer.has_bias():
+            return weight
+        bias = self.bias.reshape(*self.bias.shape[: -len(self.layer.bias.size)], -1)
+        return torch.cat([weight, bias], dim=-1)
+
+    def to_torch_homogeneous(self):
+        """Return homogeneous layout used by KFAC operations."""
+        weight_shape = self.layer.weight.size
+        weight = self.weight.reshape(
+            *self.weight.shape[: -len(weight_shape)], weight_shape[0], -1
+        )
+        return (
+            torch.cat([weight, self.bias.unsqueeze(-1)], dim=-1)
+            if self.layer.has_bias()
+            else weight
+        )
+
+    def __len__(self):
+        return 2 if self.layer.has_bias() else 1
+
+    def __iter__(self):
+        return iter(self.to_tuple())
 
 
 class PFMapDense(PFMap, AdjointMixin):
@@ -158,25 +273,15 @@ class PFMapDense(PFMap, AdjointMixin):
     def to_layer_block(self, layer_id):
         start = self.layer_collection.p_pos[layer_id]
         layer = self.layer_collection.layers[layer_id]
-        w = self.data[:, :, start : start + layer.weight.numel()].view(
-            self.data.size(0), self.data.size(1), *layer.weight.size
-        )
-        start += layer.weight.numel()
-        if layer.has_bias():
-            b = self.data[:, :, start : start + layer.bias.numel()].view(
-                self.data.size(0), self.data.size(1), *layer.bias.size
-            )
-            return (w, b)
-        else:
-            return (w,)
+        return PFMapBlock.from_tensor(self.data, layer=layer, start=start)
 
     def from_dict(layer_collection, generator, data_dict):
         parts = []
         for k in layer_collection.layers.keys():
             d = data_dict[k]
-            parts.append(d[0].reshape(d[0].size(0), d[0].size(1), -1))
-            if len(d) == 2:
-                parts.append(d[1].reshape(d[0].size(0), d[0].size(1), -1))
+            if not isinstance(d, PFMapBlock):
+                d = PFMapBlock(d, layer=layer_collection.layers[k])
+            parts.append(d.to_torch())
 
         dense_jacobian = torch.cat(parts, dim=2)
         return PFMapDense(
