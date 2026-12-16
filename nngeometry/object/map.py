@@ -75,37 +75,15 @@ class PFMapBlock:
             raise TypeError("layer must be an AbstractLayer instance")
         self.layer = layer
 
-        if isinstance(data, PFMapBlock):
-            self.weight = data.weight
-            self.bias = data.bias
-        elif isinstance(data, torch.Tensor):
-            weight_size = layer.weight.numel()
-            block_size = weight_size + (layer.bias.numel() if layer.has_bias() else 0)
-            if data.shape[-1] != block_size:
-                raise ValueError("Dense tensor width does not match layer parameters")
-            leading_shape = data.shape[:-1]
-            self.weight = data[..., :weight_size].reshape(
-                *leading_shape, *layer.weight.size
-            )
-            self.bias = (
-                data[..., weight_size:block_size].reshape(
-                    *leading_shape, *layer.bias.size
-                )
-                if layer.has_bias()
-                else None
-            )
-        elif isinstance(data, (tuple, list)):
-            expected_parts = 2 if layer.has_bias() else 1
-            if len(data) != expected_parts:
-                raise ValueError(f"Expected {expected_parts} layer map components")
-            self.weight = self._reshape_component(data[0], layer.weight.size)
-            self.bias = (
-                self._reshape_component(data[1], layer.bias.size)
-                if layer.has_bias()
-                else None
-            )
-        else:
-            raise TypeError("data must be a tuple, list, tensor, or PFMapBlock")
+        expected_parts = 2 if layer.has_bias() else 1
+        if len(data) != expected_parts:
+            raise ValueError(f"Expected {expected_parts} layer map components")
+        self.weight = self._reshape_component(data[0], layer.weight.size)
+        self.bias = (
+            self._reshape_component(data[1], layer.bias.size)
+            if layer.has_bias()
+            else None
+        )
 
     @staticmethod
     def _reshape_component(data, parameter_shape):
@@ -132,7 +110,11 @@ class PFMapBlock:
         block_data = data[..., start : start + block_size]
         if block_data.shape[-1] != block_size:
             raise ValueError("Dense tensor does not contain a complete layer block")
-        return cls(block_data, layer=layer)
+        weight = block_data[..., :weight_size]
+        components = (weight,)
+        if layer.has_bias():
+            components += (block_data[..., weight_size:],)
+        return cls(components, layer=layer)
 
     @classmethod
     def from_tensor_homogeneous(cls, data, layer):
