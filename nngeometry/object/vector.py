@@ -1,6 +1,6 @@
 import torch
 
-from ..layercollection import LayerCollection
+from ..layercollection import AbstractLayer, LayerCollection
 
 
 def random_pvector_dict(layer_collection, device=None, dtype=None):
@@ -46,6 +46,104 @@ def random_pvector(layer_collection, device=None, dtype=torch.float64):
     return PVector(layer_collection=layer_collection, vector_repr=random_v_flat)
 
 
+class PVectorBlock:
+    """A vector block containing the parameters associated with one layer."""
+
+    def __init__(self, data, layer=None):
+        if not isinstance(layer, AbstractLayer):
+            raise TypeError("layer must be an AbstractLayer instance")
+        self.layer = layer
+
+        if isinstance(data, PVectorBlock):
+            self.weight = data.weight
+            self.bias = data.bias
+        elif isinstance(data, (tuple, list)):
+            expected_parts = 2 if layer.has_bias() else 1
+            if len(data) != expected_parts:
+                raise ValueError(f"Expected {expected_parts} layer vector components")
+            self.weight = data[0]
+            self.bias = data[1] if layer.has_bias() else None
+        else:
+            raise TypeError("data must be a tuple or PVectorBlock")
+
+    @classmethod
+    def from_tensor(cls, data, layer, start=0):
+        if not isinstance(layer, AbstractLayer):
+            raise TypeError("layer must be an AbstractLayer instance")
+        if not isinstance(data, torch.Tensor):
+            raise TypeError("data must be a tensor")
+        weight_size = layer.weight.numel()
+        block_size = weight_size + (layer.bias.numel() if layer.has_bias() else 0)
+        if data.ndim == 0 or start < 0 or start + block_size > data.shape[-1]:
+            raise ValueError("Tensor does not contain the requested layer block")
+        leading_shape = data.shape[:-1]
+        block = cls.__new__(cls)
+        block.layer = layer
+        block.weight = data[..., start : start + weight_size].reshape(
+            *leading_shape, *layer.weight.size
+        )
+        block.bias = (
+            data[..., start + weight_size : start + block_size].reshape(
+                *leading_shape, *layer.bias.size
+            )
+            if layer.has_bias()
+            else None
+        )
+        return block
+
+    @classmethod
+    def from_tensor_kfac(cls, data, layer):
+        if not isinstance(layer, AbstractLayer):
+            raise TypeError("layer must be an AbstractLayer instance")
+        if not isinstance(data, torch.Tensor):
+            raise TypeError("data must be a tensor")
+        weight_shape = layer.weight.size
+        row_size = layer.weight.numel() // weight_shape[0]
+        expected_width = row_size + (1 if layer.has_bias() else 0)
+        if data.ndim != 2 or data.shape != (weight_shape[0], expected_width):
+            raise ValueError("KFAC tensor shape does not match layer parameters")
+        block = cls.__new__(cls)
+        block.layer = layer
+        if layer.has_bias():
+            block.weight = data[:, :-1].reshape(*layer.weight.size)
+            block.bias = data[:, -1].reshape(*layer.bias.size)
+        else:
+            block.weight = data.reshape(*layer.weight.size)
+            block.bias = None
+        return block
+
+    def to_tuple(self):
+        return (self.weight, self.bias) if self.layer.has_bias() else (self.weight,)
+
+    def to_dense(self):
+        weight_shape = self.layer.weight.size
+        parts = [self.weight.reshape(*self.weight.shape[: -len(weight_shape)], -1)]
+        if self.layer.has_bias():
+            bias_shape = self.layer.bias.size
+            parts.append(self.bias.reshape(*self.bias.shape[: -len(bias_shape)], -1))
+        return torch.cat(parts, dim=-1)
+
+    def to_dense_kfac(self):
+        weight = self.weight.reshape(self.weight.shape[0], -1)
+        return (
+            torch.cat([weight, self.bias.unsqueeze(1)], dim=1)
+            if self.layer.has_bias()
+            else weight
+        )
+
+    def to_torch(self):
+        return self.to_dense()
+
+    def __len__(self):
+        return 2 if self.layer.has_bias() else 1
+
+    def __iter__(self):
+        return iter(self.to_tuple())
+
+    def __getitem__(self, index):
+        return self.to_tuple()[index]
+
+
 def random_fvector(n_samples, n_output=1, device=None):
     random_v_flat = torch.normal(0, 1, (n_output, n_samples), device=device)
     return FVector(vector_repr=random_v_flat)
@@ -61,7 +159,14 @@ class PVector:
     def __init__(self, layer_collection, vector_repr=None, dict_repr=None):
         self.layer_collection = layer_collection
         self.vector_repr = vector_repr
-        self.dict_repr = dict_repr
+        self.dict_repr = (
+            {
+                layer_id: PVectorBlock(value, layer=layer_collection.layers[layer_id])
+                for layer_id, value in dict_repr.items()
+            }
+            if dict_repr is not None
+            else None
+        )
 
     @staticmethod
     def from_model(model, layer_collection=None):
@@ -134,10 +239,9 @@ class PVector:
         if self.dict_repr is not None:
             dict_clone = dict()
             for k, v in self.dict_repr.items():
-                if len(v) == 2:
-                    dict_clone[k] = (v[0].clone(), v[1].clone())
-                else:
-                    dict_clone[k] = (v[0].clone(),)
+                dict_clone[k] = PVectorBlock(
+                    tuple(part.clone() for part in v), layer=v.layer
+                )
             return PVector(self.layer_collection, dict_repr=dict_clone)
         if self.vector_repr is not None:
             return PVector(self.layer_collection, vector_repr=self.vector_repr.clone())
@@ -149,10 +253,9 @@ class PVector:
         if self.dict_repr is not None:
             dict_detach = dict()
             for k, v in self.dict_repr.items():
-                if len(v) == 2:
-                    dict_detach[k] = (v[0].detach(), v[1].detach())
-                else:
-                    dict_detach[k] = (v[0].detach(),)
+                dict_detach[k] = PVectorBlock(
+                    tuple(part.detach() for part in v), layer=v.layer
+                )
             return PVector(self.layer_collection, dict_repr=dict_detach)
         if self.vector_repr is not None:
             return PVector(self.layer_collection, vector_repr=self.vector_repr.detach())
@@ -187,9 +290,7 @@ class PVector:
     def _dict_to_flat(self):
         parts = []
         for layer_id, layer in self.layer_collection.layers.items():
-            parts.append(self.dict_repr[layer_id][0].view(-1))
-            if layer.has_bias():
-                parts.append(self.dict_repr[layer_id][1].view(-1))
+            parts.append(self.dict_repr[layer_id].to_dense().view(-1))
         return torch.cat(parts)
 
     def _flat_to_dict(self):
@@ -205,29 +306,23 @@ class PVector:
                     *layer.bias.size
                 )
                 start += layer.bias.numel()
-                dict_repr[layer_id] = (w, b)
+                dict_repr[layer_id] = PVectorBlock((w, b), layer=layer)
             else:
-                dict_repr[layer_id] = (w,)
+                dict_repr[layer_id] = PVectorBlock((w,), layer=layer)
         return dict_repr
 
     def to_torch_layer(self, layer_id):
+        return self.to_pvectorblock_layer(layer_id).to_tuple()
+
+    def to_pvectorblock_layer(self, layer_id):
         if self.dict_repr is not None:
             return self.dict_repr[layer_id]
 
-        start = self.layer_collection.p_pos[layer_id]
-        layer = self.layer_collection.layers[layer_id]
-        w = self.vector_repr[start : start + layer.weight.numel()].view(
-            *layer.weight.size
+        return PVectorBlock.from_tensor(
+            self.vector_repr,
+            self.layer_collection.layers[layer_id],
+            start=self.layer_collection.p_pos[layer_id],
         )
-        start += layer.weight.numel()
-        if layer.has_bias():
-            b = self.vector_repr[start : start + layer.bias.numel()].view(
-                *layer.bias.size
-            )
-            start += layer.bias.numel()
-            return (w, b)
-        else:
-            return (w,)
 
     def norm(self, p=2):
         """

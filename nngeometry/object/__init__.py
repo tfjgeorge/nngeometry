@@ -13,11 +13,12 @@ from .pspace.pspace import (
     PMatLowRank,
     PMatQuasiDiag,
 )
-from .vector import FVector, PVector
+from .vector import FVector, PVector, PVectorBlock
 
 __all__ = [
     "FVector",
     "PVector",
+    "PVectorBlock",
     "FMatDense",
     "PFMapDense",
     "PFMapImplicit",

@@ -6,7 +6,13 @@ from tasks import ConvNet
 from utils import check_ratio, check_tensors
 
 from nngeometry.layercollection import LayerCollection
-from nngeometry.object.vector import PVector, random_pvector, random_pvector_dict
+from nngeometry.object.pspace.pblocks import PBlockDense
+from nngeometry.object.vector import (
+    PVector,
+    PVectorBlock,
+    random_pvector,
+    random_pvector_dict,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -27,6 +33,61 @@ def test_from_dict_to_pvector():
         assert torch.norm(d1[k][0] - d2[k][0]) < eps
         if len(d1[k]) == 2:
             assert torch.norm(d1[k][1] - d2[k][1]) < eps
+
+
+def test_pvector_block_conversions():
+    model = nn.Sequential(nn.Linear(3, 2, bias=True))
+    layer_collection = LayerCollection.from_model(model)
+    layer = next(iter(layer_collection.layers.values()))
+    weight = torch.randn(layer.weight.size)
+    bias = torch.randn(layer.bias.size)
+
+    block = PVectorBlock((weight, bias), layer=layer)
+    dense = torch.cat([weight.reshape(-1), bias.reshape(-1)])
+    torch.testing.assert_close(block.to_dense(), dense)
+    kfac_dense = torch.cat([weight.reshape(2, -1), bias.unsqueeze(1)], dim=1)
+    torch.testing.assert_close(block.to_dense_kfac(), kfac_dense)
+    torch.testing.assert_close(
+        PVectorBlock.from_tensor_kfac(kfac_dense, layer).to_dense_kfac(), kfac_dense
+    )
+    torch.testing.assert_close(PVectorBlock.from_tensor(dense, layer).to_dense(), dense)
+    padded_dense = torch.cat([torch.zeros(2), dense, torch.ones(1)])
+    torch.testing.assert_close(
+        PVectorBlock.from_tensor(padded_dense, layer, start=2).to_dense(), dense
+    )
+    with pytest.raises(TypeError, match="tuple or PVectorBlock"):
+        PVectorBlock(dense, layer=layer)
+    assert block.to_tuple()[0] is weight
+    assert block.to_tuple()[1] is bias
+
+    layer_id = next(iter(layer_collection.layers))
+    vector = PVector(layer_collection, dict_repr={layer_id: (weight, bias)})
+    assert isinstance(vector.to_dict()[layer_id], PVectorBlock)
+    torch.testing.assert_close(vector.to_torch(), dense)
+
+    no_bias_model = nn.Sequential(nn.Linear(3, 2, bias=False))
+    no_bias_layer = next(
+        iter(LayerCollection.from_model(no_bias_model).layers.values())
+    )
+    no_bias_weight = torch.randn(no_bias_layer.weight.size)
+    no_bias_block = PVectorBlock((no_bias_weight,), layer=no_bias_layer)
+    torch.testing.assert_close(no_bias_block.to_dense(), no_bias_weight.reshape(-1))
+    torch.testing.assert_close(
+        no_bias_block.to_dense_kfac(), no_bias_weight.reshape(2, -1)
+    )
+    torch.testing.assert_close(
+        PVectorBlock.from_tensor_kfac(
+            no_bias_block.to_dense_kfac(), no_bias_layer
+        ).to_dense_kfac(),
+        no_bias_block.to_dense_kfac(),
+    )
+
+    identity = torch.eye(layer.numel())
+    dense_block = PBlockDense(identity, layer=layer)
+    for vector_block in (block, PVectorBlock.from_tensor(dense, layer)):
+        result = dense_block.mv(vector_block)
+        for actual, expected in zip(result, vector_block.to_tuple()):
+            torch.testing.assert_close(actual, expected)
 
 
 def test_add():
