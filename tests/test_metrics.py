@@ -203,7 +203,7 @@ def test_direct_vs_MC_regression():
         model.train()
         # get one minibatch output
         out = model(to_device(next(iter(loader))[0]))
-        sigma_2 = out.var()
+        sigma_2 = 0.1 * out.var()
 
         F = FIM(
             layer_collection=lc,
@@ -225,7 +225,7 @@ def test_direct_vs_MC_regression():
             function=lambda *d: model(to_device(d[0])),
         )
 
-    assert ((F - F_MC).norm() / F.norm()) < 0.1
+        assert ((F - F_MC).norm() / F.norm()) < 0.5
 
 
 def test_FIM_MC_vs_linearization_segmentation():

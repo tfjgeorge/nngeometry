@@ -822,163 +822,151 @@ def test_jacobian_pblockdiag():
         )
 
 
-def test_jacobian_pimplicit_vs_pdense():
-    solve_tested = False
+@pytest.mark.parametrize("get_task", linear_tasks + nonlinear_tasks)
+def test_jacobian_pimplicit_vs_pdense(get_task):
 
-    for get_task in linear_tasks + nonlinear_tasks:
-        loader, lc, parameters, model, function = get_task()
-        generator = TorchHooksJacobianBackend(
-            model=model,
-            function=function,
-        )
-        PMat_implicit = PMatImplicit(
-            generator=generator, examples=loader, layer_collection=lc
-        )
-        PMat_dense = PMatDense(
-            generator=generator, examples=loader, layer_collection=lc
-        )
-        PMat_bd = PMatBlockDiag(
-            generator=generator, examples=loader, layer_collection=lc
-        )
-        dw = random_pvector(layer_collection=lc, device=device)
-        n_examples = len(loader.dataset)
-        generator_sum = TorchHooksJacobianBackend(
-            model=model,
-            function=function,
-            scale="none",
-        )
-        PMat_implicit_sum = PMatImplicit(
-            generator=generator_sum, examples=loader, layer_collection=lc
-        )
-        PMat_dense_sum = PMatDense(
-            generator=generator_sum, examples=loader, layer_collection=lc
-        )
+    loader, lc, parameters, model, function = get_task()
+    generator = TorchHooksJacobianBackend(
+        model=model,
+        function=function,
+    )
+    PMat_implicit = PMatImplicit(
+        generator=generator, examples=loader, layer_collection=lc
+    )
+    PMat_dense = PMatDense(generator=generator, examples=loader, layer_collection=lc)
+    PMat_bd = PMatBlockDiag(generator=generator, examples=loader, layer_collection=lc)
+    dw = random_pvector(layer_collection=lc, device=device)
+    n_examples = len(loader.dataset)
+    generator_sum = TorchHooksJacobianBackend(
+        model=model,
+        function=function,
+        scale="none",
+    )
+    PMat_implicit_sum = PMatImplicit(
+        generator=generator_sum, examples=loader, layer_collection=lc
+    )
+    PMat_dense_sum = PMatDense(
+        generator=generator_sum, examples=loader, layer_collection=lc
+    )
 
-        # Test trace
-        torch.testing.assert_close(PMat_dense.trace(), PMat_implicit.trace())
+    # Test trace
+    torch.testing.assert_close(PMat_dense.trace(), PMat_implicit.trace())
+    torch.testing.assert_close(
+        PMat_dense.trace() * n_examples, PMat_implicit_sum.trace()
+    )
+
+    # Test mv
+    if "BatchNorm1dLayer" in [
+        l.__class__.__name__ for l in lc.layers.values()
+    ] or "BatchNorm2dLayer" in [l.__class__.__name__ for l in lc.layers.values()]:
+        with pytest.raises(NotImplementedError):
+            PMat_implicit.mv(dw)
+    else:
         torch.testing.assert_close(
-            PMat_dense.trace() * n_examples, PMat_implicit_sum.trace()
+            PMat_dense.mv(dw).to_torch(),
+            PMat_implicit.mv(dw).to_torch(),
+        )
+        torch.testing.assert_close(
+            PMat_dense_sum.mv(dw).to_torch(),
+            PMat_implicit_sum.mv(dw).to_torch(),
         )
 
-        # Test mv
-        if "BatchNorm1dLayer" in [
-            l.__class__.__name__ for l in lc.layers.values()
-        ] or "BatchNorm2dLayer" in [l.__class__.__name__ for l in lc.layers.values()]:
-            with pytest.raises(NotImplementedError):
-                PMat_implicit.mv(dw)
-        else:
-            torch.testing.assert_close(
-                PMat_dense.mv(dw).to_torch(),
-                PMat_implicit.mv(dw).to_torch(),
-            )
-            torch.testing.assert_close(
-                PMat_dense_sum.mv(dw).to_torch(),
-                PMat_implicit_sum.mv(dw).to_torch(),
-            )
+    # Test vTMv
+    if "BatchNorm1dLayer" in [
+        l.__class__.__name__ for l in lc.layers.values()
+    ] or "BatchNorm2dLayer" in [l.__class__.__name__ for l in lc.layers.values()]:
+        with pytest.raises(NotImplementedError):
+            PMat_implicit.vTMv(dw)
+    else:
+        torch.testing.assert_close(PMat_dense.vTMv(dw), PMat_implicit.vTMv(dw))
+        torch.testing.assert_close(
+            PMat_dense.vTMv(dw) * n_examples,
+            PMat_implicit_sum.vTMv(dw),
+        )
 
-        # Test vTMv
-        if "BatchNorm1dLayer" in [
-            l.__class__.__name__ for l in lc.layers.values()
-        ] or "BatchNorm2dLayer" in [l.__class__.__name__ for l in lc.layers.values()]:
-            with pytest.raises(NotImplementedError):
-                PMat_implicit.vTMv(dw)
-        else:
-            torch.testing.assert_close(PMat_dense.vTMv(dw), PMat_implicit.vTMv(dw))
+    # Test solvePVec
+    regul = 1e-3
+    if "BatchNorm1dLayer" in [
+        l.__class__.__name__ for l in lc.layers.values()
+    ] or "BatchNorm2dLayer" in [l.__class__.__name__ for l in lc.layers.values()]:
+        with pytest.raises(NotImplementedError):
+            PMat_implicit.solvePVec(dw)
+    elif lc.numel() < 100:  # this is a slow test, it is applied only to small nets
+        torch.testing.assert_close(
+            PMat_dense.solve(dw, regul=regul).to_torch(),
+            PMat_implicit.solve(dw, regul=regul, M=PMat_dense, max_iter=1).to_torch(),
+            atol=1e-3,
+            rtol=1e-3,
+        )  # perfect preconditioner
+        torch.testing.assert_close(
+            PMat_dense.solve(dw, regul=regul).to_torch(),
+            PMat_implicit.solve(
+                dw, regul=regul, x0=PMat_dense.solve(dw, regul=regul), max_iter=1
+            ).to_torch(),
+            atol=1e-3,
+            rtol=1e-3,
+        )  # good init
+        torch.testing.assert_close(
+            PMat_dense.solve(dw, regul=regul).to_torch(),
+            PMat_implicit.solve(
+                dw, regul=regul, max_iter=100, M=PMat_bd, x0=dw, rtol=1e-3
+            ).to_torch(),
+            atol=1e-3,
+            rtol=1e-3,
+        )  # worse preconditioner
+        torch.testing.assert_close(
+            PMat_dense_sum.solve(dw, regul=regul).to_torch(),
+            PMat_implicit_sum.solve(
+                dw, regul=regul, M=PMat_dense_sum, max_iter=1
+            ).to_torch(),
+            atol=1e-3,
+            rtol=1e-3,
+        )
+
+    x = random_pfmap(lc, (10, 3))
+
+    # Test mmap
+    if "BatchNorm1dLayer" in [
+        l.__class__.__name__ for l in lc.layers.values()
+    ] or "BatchNorm2dLayer" in [l.__class__.__name__ for l in lc.layers.values()]:
+        with pytest.raises(NotImplementedError):
+            PMat_implicit.solvePVec(dw)
+    else:
+        dense_mmap = PMat_dense.mmap(x)
+        imp_mmap = PMat_implicit.mmap(x)
+        dense_mmap_sum = PMat_dense_sum.mmap(x)
+        imp_mmap_sum = PMat_implicit_sum.mmap(x)
+        for layer_id, layer in lc.layers.items():
             torch.testing.assert_close(
-                PMat_dense.vTMv(dw) * n_examples,
-                PMat_implicit_sum.vTMv(dw),
+                dense_mmap.to_layer_block(layer_id).weight,
+                imp_mmap.to_layer_block(layer_id).weight,
             )
-
-        # Test solvePVec
-        regul = 1e-3
-        if "BatchNorm1dLayer" in [
-            l.__class__.__name__ for l in lc.layers.values()
-        ] or "BatchNorm2dLayer" in [l.__class__.__name__ for l in lc.layers.values()]:
-            with pytest.raises(NotImplementedError):
-                PMat_implicit.solvePVec(dw)
-        elif lc.numel() < 100:  # this is a slow test, it is applied only to small nets
-            torch.testing.assert_close(
-                PMat_dense.solve(dw, regul=regul).to_torch(),
-                PMat_implicit.solve(
-                    dw, regul=regul, M=PMat_dense, max_iter=1
-                ).to_torch(),
-                atol=1e-3,
-                rtol=1e-3,
-            )  # perfect preconditioner
-            torch.testing.assert_close(
-                PMat_dense.solve(dw, regul=regul).to_torch(),
-                PMat_implicit.solve(
-                    dw, regul=regul, x0=PMat_dense.solve(dw, regul=regul), max_iter=1
-                ).to_torch(),
-                atol=1e-3,
-                rtol=1e-3,
-            )  # good init
-            torch.testing.assert_close(
-                PMat_dense.solve(dw, regul=regul).to_torch(),
-                PMat_implicit.solve(
-                    dw, regul=regul, max_iter=100, M=PMat_bd, x0=dw, rtol=1e-3
-                ).to_torch(),
-                atol=1e-3,
-                rtol=1e-3,
-            )  # worse preconditioner
-            torch.testing.assert_close(
-                PMat_dense_sum.solve(dw, regul=regul).to_torch(),
-                PMat_implicit_sum.solve(
-                    dw, regul=regul, M=PMat_dense_sum, max_iter=1
-                ).to_torch(),
-                atol=1e-3,
-                rtol=1e-3,
-            )
-            solve_tested = True
-
-        x = random_pfmap(lc, (10, 3))
-
-        # Test mmap
-        if "BatchNorm1dLayer" in [
-            l.__class__.__name__ for l in lc.layers.values()
-        ] or "BatchNorm2dLayer" in [l.__class__.__name__ for l in lc.layers.values()]:
-            with pytest.raises(NotImplementedError):
-                PMat_implicit.solvePVec(dw)
-        else:
-            dense_mmap = PMat_dense.mmap(x)
-            imp_mmap = PMat_implicit.mmap(x)
-            dense_mmap_sum = PMat_dense_sum.mmap(x)
-            imp_mmap_sum = PMat_implicit_sum.mmap(x)
-            for layer_id, layer in lc.layers.items():
+            if layer.has_bias():
                 torch.testing.assert_close(
-                    dense_mmap.to_layer_block(layer_id).weight,
-                    imp_mmap.to_layer_block(layer_id).weight,
+                    dense_mmap.to_layer_block(layer_id).bias,
+                    imp_mmap.to_layer_block(layer_id).bias,
                 )
-                if layer.has_bias():
-                    torch.testing.assert_close(
-                        dense_mmap.to_layer_block(layer_id).bias,
-                        imp_mmap.to_layer_block(layer_id).bias,
-                    )
+            torch.testing.assert_close(
+                dense_mmap_sum.to_layer_block(layer_id).weight,
+                imp_mmap_sum.to_layer_block(layer_id).weight,
+            )
+            if layer.has_bias():
                 torch.testing.assert_close(
-                    dense_mmap_sum.to_layer_block(layer_id).weight,
-                    imp_mmap_sum.to_layer_block(layer_id).weight,
+                    dense_mmap_sum.to_layer_block(layer_id).bias,
+                    imp_mmap_sum.to_layer_block(layer_id).bias,
                 )
-                if layer.has_bias():
-                    torch.testing.assert_close(
-                        dense_mmap_sum.to_layer_block(layer_id).bias,
-                        imp_mmap_sum.to_layer_block(layer_id).bias,
-                    )
 
-        # Test mapTMmap
-        if "BatchNorm1dLayer" in [
-            l.__class__.__name__ for l in lc.layers.values()
-        ] or "BatchNorm2dLayer" in [l.__class__.__name__ for l in lc.layers.values()]:
-            with pytest.raises(NotImplementedError):
-                PMat_implicit.solvePVec(dw)
-        else:
-            torch.testing.assert_close(
-                PMat_dense.mapTMmap(x), PMat_implicit.mapTMmap(x)
-            )
-            torch.testing.assert_close(
-                PMat_dense_sum.mapTMmap(x), PMat_implicit_sum.mapTMmap(x)
-            )
-
-    assert solve_tested
+    # Test mapTMmap
+    if "BatchNorm1dLayer" in [
+        l.__class__.__name__ for l in lc.layers.values()
+    ] or "BatchNorm2dLayer" in [l.__class__.__name__ for l in lc.layers.values()]:
+        with pytest.raises(NotImplementedError):
+            PMat_implicit.solvePVec(dw)
+    else:
+        torch.testing.assert_close(PMat_dense.mapTMmap(x), PMat_implicit.mapTMmap(x))
+        torch.testing.assert_close(
+            PMat_dense_sum.mapTMmap(x), PMat_implicit_sum.mapTMmap(x)
+        )
 
 
 def test_jacobian_plowrank_vs_pdense():
