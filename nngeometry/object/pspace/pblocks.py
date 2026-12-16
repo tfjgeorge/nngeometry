@@ -70,12 +70,15 @@ class PBlock(ABC):
             )
             for index, weight_part in enumerate(flattened_weight)
         ]
-        result = tuple(
-            torch.stack([solution[index] for solution in solutions]).reshape(
-                *leading_shape, *solutions[0][index].shape
-            )
-            for index in range(len(solutions[0]))
-        )
+        result_weight = torch.stack(
+            [solution.weight for solution in solutions]
+        ).reshape(*leading_shape, *solutions[0].weight.shape)
+        result = (result_weight,)
+        if self.layer.has_bias():
+            result_bias = torch.stack(
+                [solution.bias for solution in solutions]
+            ).reshape(*leading_shape, *solutions[0].bias.shape)
+            result = (result_weight, result_bias)
         return PFMapBlock(result, layer=self.layer)
 
     def mapTMmap(self, values, reduction="sum"):

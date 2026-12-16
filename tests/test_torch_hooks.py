@@ -154,7 +154,7 @@ def test_jacobian_pushforward_dense_tied_weights_single(single_layer):
     output_before = get_output_vector(loader, function)
     layer_module.weight = nn.Parameter(layer_module.weight.detach().clone())
     with torch.no_grad():
-        layer_module.weight.add_(dw.to_dict()[single_layer][0])
+        layer_module.weight.add_(dw.to_dict()[single_layer].weight)
     output_after = get_output_vector(loader, function)
 
     torch.testing.assert_close(
