@@ -137,6 +137,48 @@ class PVectorBlock:
     def __iter__(self):
         return iter(self.to_tuple())
 
+    def __add__(self, other):
+        weight = self.weight + other.weight
+        if self.layer.has_bias():
+            return PVectorBlock((weight, self.bias + other.bias), layer=self.layer)
+        return PVectorBlock((weight,), layer=self.layer)
+
+    def __sub__(self, other):
+        weight = self.weight - other.weight
+        if self.layer.has_bias():
+            return PVectorBlock((weight, self.bias - other.bias), layer=self.layer)
+        return PVectorBlock((weight,), layer=self.layer)
+
+    def __iadd__(self, other):
+        self.weight += other.weight
+        if self.layer.has_bias():
+            self.bias += other.bias
+        return self
+
+    def __isub__(self, other):
+        self.weight -= other.weight
+        if self.layer.has_bias():
+            self.bias -= other.bias
+        return self
+
+    def __imul__(self, value):
+        self.weight *= value
+        if self.layer.has_bias():
+            self.bias *= value
+        return self
+
+    def __rmul__(self, value):
+        weight = value * self.weight
+        if self.layer.has_bias():
+            return PVectorBlock((weight, value * self.bias), layer=self.layer)
+        return PVectorBlock((weight,), layer=self.layer)
+
+    def __pow__(self, exponent):
+        weight = self.weight**exponent
+        if self.layer.has_bias():
+            return PVectorBlock((weight, self.bias**exponent), layer=self.layer)
+        return PVectorBlock((weight,), layer=self.layer)
+
 
 def random_fvector(n_samples, n_output=1, device=None):
     random_v_flat = torch.normal(0, 1, (n_output, n_samples), device=device)
@@ -345,14 +387,8 @@ class PVector:
         # scalar multiplication
         if self.dict_repr is not None:
             v_dict = dict()
-            for l_id, l in self.layer_collection.layers.items():
-                if l.has_bias():
-                    v_dict[l_id] = (
-                        x * self.dict_repr[l_id][0],
-                        x * self.dict_repr[l_id][1],
-                    )
-                else:
-                    v_dict[l_id] = (x * self.dict_repr[l_id][0],)
+            for l_id, block in self.dict_repr.items():
+                v_dict[l_id] = x * block
             return PVector(self.layer_collection, dict_repr=v_dict)
         else:
             return PVector(self.layer_collection, vector_repr=x * self.vector_repr)
@@ -360,14 +396,8 @@ class PVector:
     def __add__(self, other):
         if self.dict_repr is not None and other.dict_repr is not None:
             v_dict = dict()
-            for l_id, l in self.layer_collection.layers.items():
-                if l.has_bias():
-                    v_dict[l_id] = (
-                        self.dict_repr[l_id][0] + other.dict_repr[l_id][0],
-                        self.dict_repr[l_id][1] + other.dict_repr[l_id][1],
-                    )
-                else:
-                    v_dict[l_id] = (self.dict_repr[l_id][0] + other.dict_repr[l_id][0],)
+            for l_id, block in self.dict_repr.items():
+                v_dict[l_id] = block + other.dict_repr[l_id]
             return PVector(self.layer_collection, dict_repr=v_dict)
         elif self.vector_repr is not None and other.vector_repr is not None:
             return PVector(
@@ -382,14 +412,8 @@ class PVector:
     def __sub__(self, other):
         if self.dict_repr is not None and other.dict_repr is not None:
             v_dict = dict()
-            for l_id, l in self.layer_collection.layers.items():
-                if l.has_bias():
-                    v_dict[l_id] = (
-                        self.dict_repr[l_id][0] - other.dict_repr[l_id][0],
-                        self.dict_repr[l_id][1] - other.dict_repr[l_id][1],
-                    )
-                else:
-                    v_dict[l_id] = (self.dict_repr[l_id][0] - other.dict_repr[l_id][0],)
+            for l_id, block in self.dict_repr.items():
+                v_dict[l_id] = block - other.dict_repr[l_id]
             return PVector(self.layer_collection, dict_repr=v_dict)
         elif self.vector_repr is not None and other.vector_repr is not None:
             return PVector(
@@ -403,14 +427,8 @@ class PVector:
 
     def __iadd__(self, other):
         if self.dict_repr is not None and other.dict_repr is not None:
-            for l_id, l in self.layer_collection.layers.items():
-                if l.has_bias():
-                    w, b = self.dict_repr[l_id]
-                    w += other.dict_repr[l_id][0]
-                    b += other.dict_repr[l_id][1]
-                else:
-                    (w,) = self.dict_repr[l_id]
-                    w += other.dict_repr[l_id][0]
+            for l_id, block in self.dict_repr.items():
+                self.dict_repr[l_id] += other.dict_repr[l_id]
             return self
         elif self.vector_repr is not None and other.vector_repr is not None:
             self.vector_repr += other.vector_repr
@@ -420,14 +438,8 @@ class PVector:
 
     def __isub__(self, other):
         if self.dict_repr is not None and other.dict_repr is not None:
-            for l_id, l in self.layer_collection.layers.items():
-                if l.has_bias():
-                    w, b = self.dict_repr[l_id]
-                    w -= other.dict_repr[l_id][0]
-                    b -= other.dict_repr[l_id][1]
-                else:
-                    (w,) = self.dict_repr[l_id]
-                    w -= other.dict_repr[l_id][0]
+            for l_id, block in self.dict_repr.items():
+                self.dict_repr[l_id] -= other.dict_repr[l_id]
             return self
         elif self.vector_repr is not None and other.vector_repr is not None:
             self.vector_repr -= other.vector_repr
@@ -437,14 +449,8 @@ class PVector:
 
     def __imul__(self, other):
         if self.dict_repr is not None:
-            for l_id, l in self.layer_collection.layers.items():
-                if l.has_bias():
-                    w, b = self.dict_repr[l_id]
-                    w *= other
-                    b *= other
-                else:
-                    (w,) = self.dict_repr[l_id]
-                    w *= other
+            for block in self.dict_repr.values():
+                block *= other
             return self
         else:
             self.vector_repr *= other
@@ -453,14 +459,8 @@ class PVector:
     def __pow__(self, exp):
         if self.dict_repr is not None:
             v_dict = dict()
-            for l_id, l in self.layer_collection.layers.items():
-                if l.has_bias():
-                    v_dict[l_id] = (
-                        self.dict_repr[l_id][0] ** exp,
-                        self.dict_repr[l_id][1] ** exp,
-                    )
-                else:
-                    v_dict[l_id] = (self.dict_repr[l_id][0] ** exp,)
+            for l_id, block in self.dict_repr.items():
+                v_dict[l_id] = block**exp
             return PVector(self.layer_collection, dict_repr=v_dict)
         else:
             return PVector(self.layer_collection, vector_repr=self.vector_repr**exp)
