@@ -120,13 +120,7 @@ class TorchFuncHessianBackend(AbstractBackend):
 
         params_dict = dict(layer_collection.named_parameters(layerid_to_mod))
 
-        v_dict = {}  # replace with function in PVector ?
-        for key, value in v.to_dict().items():
-            if len(value) > 1:
-                v_dict[key + ".weight"] = value[0]
-                v_dict[key + ".bias"] = value[1]
-            else:
-                v_dict[key + ".weight"] = value[0]
+        v_dict = v.to_flat_dict()
 
         hvp_dict = {k: torch.zeros_like(p) for k, p in params_dict.items()}
 
@@ -170,14 +164,7 @@ class TorchFuncHessianBackend(AbstractBackend):
 
         params_dict = dict(layer_collection.named_parameters(layerid_to_mod))
 
-        pfmap_dict = {}
-        for layer_id, layer in layer_collection.layers.items():
-            d = pfmap.to_torch_layer(layer_id)
-            if layer.has_bias():
-                pfmap_dict[layer_id + ".weight"] = d[0].view(-1, *layer.weight.size)
-                pfmap_dict[layer_id + ".bias"] = d[1].view(-1, *layer.bias.size)
-            else:
-                pfmap_dict[layer_id + ".weight"] = d[0].view(-1, *layer.weight.size)
+        pfmap_dict = pfmap.to_flat_dict()
 
         b_hvp_dict = {
             k: torch.zeros((so * sb, *p.shape), dtype=p.dtype, device=p.device)

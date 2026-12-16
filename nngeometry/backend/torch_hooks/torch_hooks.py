@@ -168,7 +168,6 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
         return diag_m
 
-
     @instance_buffer_handles
     def get_covariance_blocks(
         self, examples, layer_collection, representations, strategy="kfac"
@@ -497,7 +496,9 @@ class TorchHooksJacobianBackend(AbstractBackend):
                             :,
                             self._buffer["e_outer"] : self._buffer["e_outer"]
                             + bs_outer,
-                        ].permute(2, 3, 0, 1)
+                        ].permute(
+                            2, 3, 0, 1
+                        )
                     self._buffer["e_inner"] += bs_inner
 
             self._buffer["e_outer"] += bs_outer
@@ -992,10 +993,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
             x = self._buffer["xs"][mod]
             bs = x.size(0)
             layer = layer_collection.layers[layer_id]
-            v_weight = self._buffer["v"][layer_id][0]
-            v_bias = None
-            if layer.has_bias():
-                v_bias = self._buffer["v"][layer_id][1]
+            v_block = self._buffer["v"][layer_id]
             FactoryMap[layer.__class__].Jv(
                 self._buffer["Jv"][
                     self._buffer["i_output"],
@@ -1005,8 +1003,8 @@ class TorchHooksJacobianBackend(AbstractBackend):
                 layer,
                 x,
                 gy,
-                v_weight,
-                v_bias,
+                v_block.weight,
+                v_block.bias,
             )
 
     def _hook_compute_trace(self, mod, gy, layer_id, layer_collection):

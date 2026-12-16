@@ -622,11 +622,10 @@ class PMatBlockDiag(PMatAbstract):
 
     def mv(self, vector):
         self._operation_hooks()
-        vector_dict = vector.to_dict()
         out_dict = {}
         layer_collection = self.layer_collection.merge(vector.layer_collection)
         for layer_id in layer_collection.layers:
-            values = vector_dict[layer_id]
+            values = vector.to_pvectorblock_layer(layer_id)
             out_dict[layer_id] = self.data[layer_id].mv(values)
         return PVector(layer_collection=layer_collection, dict_repr=out_dict)
 
@@ -634,7 +633,7 @@ class PMatBlockDiag(PMatAbstract):
         out_dict = {}
         layer_collection = self.layer_collection.merge(x.layer_collection)
         for layer_id in layer_collection.layers:
-            values = x.to_torch_layer(layer_id)
+            values = x.to_pvectorblock_layer(layer_id)
             block = self.data[layer_id]
             out_dict[layer_id] = block.solvePVec(
                 values, regul=regul, solve=solve, **kwargs
@@ -645,7 +644,7 @@ class PMatBlockDiag(PMatAbstract):
         out_dict = {}
         layer_collection = self.layer_collection.merge(x.layer_collection)
         for layer_id in layer_collection.layers:
-            values = x.to_torch_layer(layer_id)
+            values = x.to_layer_block(layer_id)
             block = self.data[layer_id]
             out_dict[layer_id] = block.solvePFMap(
                 values, regul=regul, solve=solve, **kwargs
@@ -688,11 +687,10 @@ class PMatBlockDiag(PMatAbstract):
 
     def vTMv(self, vector):
         self._operation_hooks()
-        vector_dict = vector.to_dict()
         norm2 = 0
         layer_collection = self.layer_collection.merge(vector.layer_collection)
         for layer_id in layer_collection.layers:
-            values = vector_dict[layer_id]
+            values = vector.to_pvectorblock_layer(layer_id)
             block = self.data[layer_id]
             norm2 += block.vTMv(values)
         return norm2
@@ -774,7 +772,7 @@ class PMatBlockDiag(PMatAbstract):
         self._operation_hooks()
         results = [
             self.data[layer_id].mapTMmap(
-                pfmap.to_torch_layer(layer_id), reduction=reduction
+                pfmap.to_layer_block(layer_id), reduction=reduction
             )
             for layer_id in self.layer_collection.layers
         ]

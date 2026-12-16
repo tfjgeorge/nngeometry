@@ -4,6 +4,8 @@ import torch
 
 from nngeometry.layercollection import LayerCollection
 from nngeometry.maths import kronecker
+from nngeometry.object.map import PFMapBlock
+from nngeometry.object.vector import PVectorBlock
 
 
 class PBlock(ABC):
@@ -45,19 +47,22 @@ class PBlock(ABC):
 
     def solvePFMap(self, values, regul=1e-8, solve="solve", **kwargs):
         weight_shape = self.layer.weight.size
-        leading_shape = values[0].shape[: -len(weight_shape)]
-        flattened_weight = values[0].reshape(-1, *weight_shape)
+        leading_shape = values.weight.shape[: -len(weight_shape)]
+        flattened_weight = values.weight.reshape(-1, *weight_shape)
         flattened_bias = (
-            values[1].reshape(-1, *self.layer.bias.size)
+            values.bias.reshape(-1, *self.layer.bias.size)
             if self.layer.has_bias()
             else None
         )
         solutions = [
             self.solvePVec(
-                (
-                    (weight_part,)
-                    if flattened_bias is None
-                    else (weight_part, flattened_bias[index])
+                PVectorBlock(
+                    (
+                        (weight_part,)
+                        if flattened_bias is None
+                        else (weight_part, flattened_bias[index])
+                    ),
+                    layer=self.layer,
                 ),
                 regul=regul,
                 solve=solve,
@@ -65,19 +70,30 @@ class PBlock(ABC):
             )
             for index, weight_part in enumerate(flattened_weight)
         ]
-        return tuple(
-            torch.stack([solution[index] for solution in solutions]).reshape(
-                *leading_shape, *solutions[0][index].shape
-            )
-            for index in range(len(solutions[0]))
-        )
+        result_weight = torch.stack(
+            [solution.weight for solution in solutions]
+        ).reshape(*leading_shape, *solutions[0].weight.shape)
+        result = (result_weight,)
+        if self.layer.has_bias():
+            result_bias = torch.stack(
+                [solution.bias for solution in solutions]
+            ).reshape(*leading_shape, *solutions[0].bias.shape)
+            result = (result_weight, result_bias)
+        return PFMapBlock(result, layer=self.layer)
 
     def mapTMmap(self, values, reduction="sum"):
-        leading_shape = values[0].shape[:2]
-        flattened_values = [value.reshape(-1, *value.shape[2:]) for value in values]
+        leading_shape = values.weight.shape[:2]
+        flattened_values = [
+            value.reshape(-1, *value.shape[2:]) for value in values.to_tuple()
+        ]
         quadratic = torch.stack(
             [
-                self.vTMv(tuple(value[index] for value in flattened_values))
+                self.vTMv(
+                    PVectorBlock(
+                        tuple(value[index] for value in flattened_values),
+                        layer=self.layer,
+                    )
+                )
                 for index in range(flattened_values[0].size(0))
             ]
         ).view(*leading_shape)
@@ -119,22 +135,11 @@ class PBlockDense(PBlock):
         return self.data.device
 
     def mv(self, vector):
-        layer = self.layer
-        if layer is None or not isinstance(vector, (tuple, list)):
-            return torch.mv(self.data, vector)
-        weight = vector[0]
-        values = weight.reshape(-1)
-        if layer.has_bias():
-            values = torch.cat([values, vector[1].reshape(-1)])
-        result = torch.mv(self.data, values)
-        weight_size = layer.weight.numel()
-        output = (result[:weight_size].view(*layer.weight.size),)
-        if layer.has_bias():
-            output += (result[weight_size:].view(*layer.bias.size),)
-        return output
+        result = torch.mv(self.data, vector.to_torch().reshape(-1))
+        return PVectorBlock.from_tensor(result, layer=self.layer)
 
     def vTMv(self, vector):
-        values = torch.cat([part.reshape(-1) for part in vector])
+        values = vector.to_torch().reshape(-1)
         return torch.dot(torch.mv(self.data, values), values)
 
     def solvePVec(self, vector, regul=1e-8, solve="solve"):
@@ -147,29 +152,11 @@ class PBlockDense(PBlock):
         regularized = self.data + regul * torch.eye(
             self.data.size(0), device=self.data.device, dtype=self.data.dtype
         )
-        if isinstance(vector, (tuple, list)):
-            weight = vector[0]
-            weight_shape = self.layer.weight.size
-            leading_shape = weight.shape[: -len(weight_shape)]
-            values = weight.reshape(-1, self.layer.weight.numel())
-            if self.layer.has_bias():
-                bias = vector[1]
-                values = torch.cat(
-                    [values, bias.reshape(-1, self.layer.bias.numel())], dim=1
-                )
-            solution = solve_fn(regularized, values.t()).t()
-            weight_solution = solution[:, : self.layer.weight.numel()].reshape(
-                *leading_shape, *weight_shape
-            )
-            result = (weight_solution,)
-            if self.layer.has_bias():
-                result += (
-                    solution[:, self.layer.weight.numel() :].reshape(
-                        *leading_shape, *self.layer.bias.size
-                    ),
-                )
-            return result
-        return solve_fn(regularized, vector)
+        leading_shape = vector.weight.shape[: -len(self.layer.weight.size)]
+        values = vector.to_torch().reshape(-1, self.data.size(0))
+        solution = solve_fn(regularized, values.t()).t()
+        dense_solution = solution.reshape(*leading_shape, self.data.size(0))
+        return PVectorBlock.from_tensor(dense_solution, layer=self.layer)
 
     def inv(self, regul=1e-8):
         return PBlockDense(
@@ -265,24 +252,16 @@ class PBlockKFAC(PBlock):
         return self.a.device
 
     def mv(self, vector):
-        layer = self.layer
-        a, g = (self.g, self.a) if layer.transposed else (self.a, self.g)
-        weight = vector[0]
-        shape = weight.size()
-        values = weight.view(shape[0], -1)
-        if layer.has_bias():
-            values = torch.cat([values, vector[1].unsqueeze(1)], dim=1)
+        a, g = (self.g, self.a) if self.layer.transposed else (self.a, self.g)
+        values = vector.to_torch_homogeneous()
         result = torch.mm(torch.mm(g, values), a)
-        if layer.has_bias():
-            return result[:, :-1].contiguous().view(*shape), result[:, -1].contiguous()
-        return (result.view(*shape),)
+        return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
 
     def solvePVec(self, vector, regul=1e-8, solve="default", use_pi=True):
-        layer = self.layer
         if solve not in ("default", "solve"):
             raise NotImplementedError
 
-        a, g = (self.g, self.a) if layer.transposed else (self.a, self.g)
+        a, g = (self.g, self.a) if self.layer.transposed else (self.a, self.g)
         if use_pi:
             pi = (torch.trace(a) / torch.trace(g) * g.size(0) / a.size(0)) ** 0.5
         else:
@@ -294,30 +273,15 @@ class PBlockKFAC(PBlock):
             g.size(0), device=g.device, dtype=g.dtype
         )
 
-        weight = vector[0]
-        weight_shape = layer.weight.size
-        values = weight.reshape(weight.shape[0], -1)
-        if layer.has_bias():
-            values = torch.cat([values, vector[1].unsqueeze(1)], dim=1)
+        values = vector.to_torch_homogeneous()
         solve_g, _, _, _ = torch.linalg.lstsq(g_reg, values)
         solution, _, _, _ = torch.linalg.lstsq(a_reg, solve_g.t())
         solution = solution.t()
-        weight_solution = solution[:, :-1] if layer.has_bias() else solution
-        weight_solution = weight_solution.contiguous().reshape(*weight_shape)
-        if layer.has_bias():
-            return (
-                weight_solution,
-                solution[:, -1].contiguous(),
-            )
-        return (weight_solution,)
+        return PVectorBlock.from_tensor_homogeneous(solution, layer=self.layer)
 
     def vTMv(self, vector):
-        layer = self.layer
-        weight = vector[0]
-        values = weight.view(weight.size(0), -1)
-        if layer.has_bias():
-            values = torch.cat([values, vector[1].unsqueeze(1)], dim=1)
-        a, g = (self.g, self.a) if layer.transposed else (self.a, self.g)
+        values = vector.to_torch_homogeneous()
+        a, g = (self.g, self.a) if self.layer.transposed else (self.a, self.g)
         return torch.sum(torch.mm(torch.mm(g, values), a) * values)
 
     def inv(self, regul=1e-8, use_pi=True):
@@ -441,17 +405,20 @@ class PBlockEKFAC(PBlock):
         return torch.mm(kfe, torch.mm(torch.diag(self.diag.reshape(-1)), kfe.t()))
 
     def get_KFE(self, split_weight_bias=True):
-        layer = self.layer
         evecs_a, evecs_g = self.evecs
-        if split_weight_bias and layer.has_bias():
+        if split_weight_bias and self.layer.has_bias():
             return torch.cat(
                 [
-                    kronecker(evecs_g, evecs_a[:-1, :], transpose=layer.transposed),
-                    kronecker(evecs_g, evecs_a[-1:, :], transpose=layer.transposed),
+                    kronecker(
+                        evecs_g, evecs_a[:-1, :], transpose=self.layer.transposed
+                    ),
+                    kronecker(
+                        evecs_g, evecs_a[-1:, :], transpose=self.layer.transposed
+                    ),
                 ],
                 dim=0,
             )
-        return kronecker(evecs_g, evecs_a, transpose=layer.transposed)
+        return kronecker(evecs_g, evecs_a, transpose=self.layer.transposed)
 
     def trace(self):
         return self.diag.sum()
@@ -487,49 +454,30 @@ class PBlockEKFAC(PBlock):
         return torch.diag(self.to_torch(split_weight_bias=split_weight_bias))
 
     def mv(self, vector):
-        layer = self.layer
         evecs_a, evecs_g = self.evecs
-        if layer.transposed:
+        if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
-        weight = vector[0]
-        shape = weight.size()
-        values = weight.view(shape[0], -1)
-        if layer.has_bias():
-            values = torch.cat([values, vector[1].unsqueeze(1)], dim=1)
+        values = vector.to_torch_homogeneous()
         projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
         diag = self.diag.reshape(projected.size())
         result = torch.mm(torch.mm(evecs_g, projected * diag), evecs_a.t())
-        if layer.has_bias():
-            return (
-                result[:, :-1].contiguous().view(*shape),
-                result[:, -1].contiguous(),
-            )
-        return (result.view(*shape),)
+        return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
 
     def vTMv(self, vector):
-        layer = self.layer
         evecs_a, evecs_g = self.evecs
-        if layer.transposed:
+        if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
-        weight = vector[0]
-        values = weight.view(weight.size(0), -1)
-        if layer.has_bias():
-            values = torch.cat([values, vector[1].unsqueeze(1)], dim=1)
+        values = vector.to_torch_homogeneous()
         projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
         return torch.sum(projected.square() * self.diag.reshape(projected.size()))
 
     def solvePVec(self, vector, regul=1e-8, solve="default"):
-        layer = self.layer
         if solve not in ("default", "lstsq"):
             raise NotImplementedError
         evecs_a, evecs_g = self.evecs
-        if layer.transposed:
+        if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
-        weight = vector[0]
-        shape = weight.size()
-        values = weight.view(shape[0], -1)
-        if layer.has_bias():
-            values = torch.cat([values, vector[1].unsqueeze(1)], dim=1)
+        values = vector.to_torch_homogeneous()
         projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
         diag = self.diag.reshape(projected.size())
         if solve == "default":
@@ -537,34 +485,27 @@ class PBlockEKFAC(PBlock):
         else:
             projected = torch.where(diag <= regul, 0, projected / diag)
         result = torch.mm(torch.mm(evecs_g, projected), evecs_a.t())
-        if layer.has_bias():
-            return (
-                result[:, :-1].contiguous().view(*shape),
-                result[:, -1].contiguous(),
-            )
-        return (result.view(*shape),)
+        return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
 
     def solvePFMap(self, values, regul=1e-8, solve="default"):
-        layer = self.layer
         if solve not in ("default", "lstsq"):
             raise NotImplementedError
         evecs_a, evecs_g = self.evecs
-        if layer.transposed:
+        if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
-        shape = values[0].size()
-        weight = values[0].view(shape[0], shape[1], shape[2], -1)
-        if layer.has_bias():
-            weight = torch.cat([weight, values[1].unsqueeze(3)], dim=3)
-        projected = torch.einsum("ijkl,ka,lb->ijab", weight, evecs_g, evecs_a)
-        diag = self.diag.reshape(1, 1, *projected.shape[-2:])
+        values_homogeneous = values.to_torch_homogeneous()
+        projected = torch.einsum(
+            "...kl,ka,lb->...ab", values_homogeneous, evecs_g, evecs_a
+        )
+        diag = self.diag.reshape(*([1] * (projected.ndim - 2)), *projected.shape[-2:])
         if solve == "default":
             projected = projected / (diag + regul)
         else:
             projected = torch.where(diag <= regul, 0, projected / diag)
-        result = torch.einsum("ijkl,ak,bl->ijab", projected, evecs_g, evecs_a)
-        if layer.has_bias():
-            return result[:, :, :, :-1].contiguous(), result[:, :, :, -1].contiguous()
-        return (result,)
+        result = torch.einsum(
+            "...ab,ka,lb->...kl", projected, evecs_g, evecs_a
+        )
+        return PFMapBlock.from_tensor_homogeneous(result, layer=self.layer)
 
     def pow(self, power, regul=1e-8, impl="default"):
         if impl == "default":
@@ -576,17 +517,17 @@ class PBlockEKFAC(PBlock):
         return PBlockEKFAC((self.evecs, diag), layer=self.layer)
 
     def mapTMmap(self, values, reduction="sum"):
-        layer = self.layer
         evecs_a, evecs_g = self.evecs
-        if layer.transposed:
+        if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
-        shape = values[0].size()
-        weight = values[0].view(shape[0], shape[1], shape[2], -1)
-        if layer.has_bias():
-            weight = torch.cat([weight, values[1].unsqueeze(3)], dim=3)
-        projected = torch.einsum("ijkl,ka,lb->ijab", weight, evecs_g, evecs_a)
-        projected = projected.reshape(shape[0] * shape[1], -1) ** 2
-        quadratic = torch.mv(projected, self.diag.reshape(-1)).view(shape[:2])
+        values_homogeneous = values.to_torch_homogeneous()
+        projected = torch.einsum(
+            "...kl,ka,lb->...ab", values_homogeneous, evecs_g, evecs_a
+        )
+        projected = projected.reshape(-1, self.diag.numel()).square()
+        quadratic = torch.mv(projected, self.diag.reshape(-1)).reshape(
+            *values_homogeneous.shape[:-2]
+        )
         if reduction == "sum":
             return quadratic.sum(dim=0)
         if reduction == "diag":
@@ -643,11 +584,10 @@ class PBlockQuasiDiag(PBlock):
         self.cross = cross
 
     def to_torch(self, split_weight_bias=True):
-        layer = self.layer
         block = torch.diag(self.diag)
         if self.cross is not None:
-            weight_size = layer.weight.numel()
-            output_size = layer.bias.numel()
+            weight_size = self.layer.weight.numel()
+            output_size = self.layer.bias.numel()
             cross = self.cross.reshape(output_size, -1)
             block_bias = torch.zeros(
                 (weight_size, output_size),
@@ -709,29 +649,27 @@ class PBlockQuasiDiag(PBlock):
         return self.diag.device
 
     def mv(self, vector):
-        layer = self.layer
-        weight = vector[0]
-        weight_size = layer.weight.numel()
+        weight = vector.weight
+        weight_size = self.layer.weight.numel()
         mv_weight = self.diag[:weight_size].view_as(weight) * weight
-        if not layer.has_bias():
-            return (mv_weight,)
+        if not self.layer.has_bias():
+            return PVectorBlock((mv_weight,), layer=self.layer)
 
-        bias = vector[1]
+        bias = vector.bias
         cross = self.cross.view_as(weight)
         cross_bias = cross * bias.view(-1, *([1] * (weight.dim() - 1)))
         mv_weight = mv_weight + cross_bias
         mv_bias = self.diag[weight_size:] * bias
         mv_bias = mv_bias + (cross * weight).reshape(bias.numel(), -1).sum(dim=1)
-        return mv_weight, mv_bias
+        return PVectorBlock((mv_weight, mv_bias), layer=self.layer)
 
     def vTMv(self, vector):
-        layer = self.layer
-        weight = vector[0]
-        weight_size = layer.weight.numel()
+        weight = vector.weight
+        weight_size = self.layer.weight.numel()
         mv_weight = self.diag[:weight_size] * weight.reshape(-1)
         result = 0
-        if layer.has_bias():
-            bias = vector[1]
+        if self.layer.has_bias():
+            bias = vector.bias
             bias_diag = self.diag[weight_size:]
             cross = self.cross
             mv_bias = bias_diag * bias.reshape(-1)
@@ -747,24 +685,23 @@ class PBlockQuasiDiag(PBlock):
         return result
 
     def solvePVec(self, vector, regul=1e-8, solve="default"):
-        layer = self.layer
         if solve not in ("default", "solve"):
             raise NotImplementedError
 
-        weight = vector[0]
-        weight_size = layer.weight.numel()
-        weight_shape = layer.weight.size
+        weight = vector.weight
+        weight_size = self.layer.weight.numel()
+        weight_shape = self.layer.weight.size
 
-        if not layer.has_bias():
+        if not self.layer.has_bias():
             weight_diag = self.diag[:weight_size].view_as(weight) + regul
-            return (weight / weight_diag,)
+            return PVectorBlock((weight / weight_diag,), layer=self.layer)
 
-        output_size = layer.bias.numel()
+        output_size = self.layer.bias.numel()
         weight_diag = self.diag[:weight_size].view(weight_shape)
         weight_diag = weight_diag.reshape(output_size, -1)
         weight_diag = weight_diag + regul
         values_weight = weight.reshape(output_size, -1)
-        bias = vector[1]
+        bias = vector.bias
         values_bias = bias.reshape(output_size)
         cross = self.cross.reshape(output_size, -1)
         bias_diag = self.diag[weight_size:] + regul
@@ -773,4 +710,7 @@ class PBlockQuasiDiag(PBlock):
             values_bias - (cross / weight_diag * values_weight).sum(dim=1)
         ) / schur
         result_weight = (values_weight - result_bias.unsqueeze(1) * cross) / weight_diag
-        return result_weight.reshape_as(weight), result_bias.reshape_as(bias)
+        return PVectorBlock(
+            (result_weight.reshape_as(weight), result_bias.reshape_as(bias)),
+            layer=self.layer,
+        )

@@ -154,7 +154,7 @@ def test_jacobian_pushforward_dense_tied_weights_single(single_layer):
     output_before = get_output_vector(loader, function)
     layer_module.weight = nn.Parameter(layer_module.weight.detach().clone())
     with torch.no_grad():
-        layer_module.weight.add_(dw.to_dict()[single_layer][0])
+        layer_module.weight.add_(dw.to_dict()[single_layer].weight)
     output_after = get_output_vector(loader, function)
 
     torch.testing.assert_close(
@@ -946,22 +946,22 @@ def test_jacobian_pimplicit_vs_pdense():
             imp_mmap_sum = PMat_implicit_sum.mmap(x)
             for layer_id, layer in lc.layers.items():
                 torch.testing.assert_close(
-                    dense_mmap.to_torch_layer(layer_id)[0],
-                    imp_mmap.to_torch_layer(layer_id)[0],
+                    dense_mmap.to_layer_block(layer_id).weight,
+                    imp_mmap.to_layer_block(layer_id).weight,
                 )
                 if layer.has_bias():
                     torch.testing.assert_close(
-                        dense_mmap.to_torch_layer(layer_id)[1],
-                        imp_mmap.to_torch_layer(layer_id)[1],
+                        dense_mmap.to_layer_block(layer_id).bias,
+                        imp_mmap.to_layer_block(layer_id).bias,
                     )
                 torch.testing.assert_close(
-                    dense_mmap_sum.to_torch_layer(layer_id)[0],
-                    imp_mmap_sum.to_torch_layer(layer_id)[0],
+                    dense_mmap_sum.to_layer_block(layer_id).weight,
+                    imp_mmap_sum.to_layer_block(layer_id).weight,
                 )
                 if layer.has_bias():
                     torch.testing.assert_close(
-                        dense_mmap_sum.to_torch_layer(layer_id)[1],
-                        imp_mmap_sum.to_torch_layer(layer_id)[1],
+                        dense_mmap_sum.to_layer_block(layer_id).bias,
+                        imp_mmap_sum.to_layer_block(layer_id).bias,
                     )
 
         # Test mapTMmap

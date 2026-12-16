@@ -1,5 +1,5 @@
 from .fspace import FMatDense
-from .map import PFMapDense, PFMapImplicit
+from .map import PFMapBlock, PFMapDense, PFMapImplicit
 from .pspace.pblocks import PBlockDense, PBlockEKFAC, PBlockKFAC, PBlockQuasiDiag
 from .pspace.pspace import (
     PMatBlockDiag,
@@ -13,13 +13,15 @@ from .pspace.pspace import (
     PMatLowRank,
     PMatQuasiDiag,
 )
-from .vector import FVector, PVector
+from .vector import FVector, PVector, PVectorBlock
 
 __all__ = [
     "FVector",
     "PVector",
+    "PVectorBlock",
     "FMatDense",
     "PFMapDense",
+    "PFMapBlock",
     "PFMapImplicit",
     "PMatBlockDiag",
     "PMatDense",

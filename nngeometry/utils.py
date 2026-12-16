@@ -27,19 +27,18 @@ def grad(output, vec, *args, **kwargs):
         # map all parameters to a list
         params = []
         pos = []
-        lenghts = []
+        lengths = []
         current_pos = 0
-        for k in vec.dict_repr.keys():
-            p = vec.dict_repr[k]
-            params += list(p)
+        for k, block in vec.dict_repr.items():
+            params += list(block.to_tuple())
             pos.append(current_pos)
-            lenghts.append(len(p))
-            current_pos = current_pos + len(p)
+            lengths.append(len(block))
+            current_pos = current_pos + len(block)
 
         grad_list = torch.autograd.grad(output, params, *args, **kwargs)
         dict_repr_grad = dict()
 
-        for k, p, l in zip(vec.dict_repr.keys(), pos, lenghts):
+        for k, p, l in zip(vec.dict_repr.keys(), pos, lengths):
             if l == 1:
                 dict_repr_grad[k] = (grad_list[p],)
             elif l == 2:
