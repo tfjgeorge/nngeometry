@@ -275,6 +275,18 @@ class PFMapDense(PFMap, AdjointMixin):
         layer = self.layer_collection.layers[layer_id]
         return PFMapBlock.from_tensor(self.data, layer=layer, start=start)
 
+    def to_flat_dict(self):
+        flat_dict = {}
+        for layer_id, layer, block in self.iter_by_layer():
+            flat_dict[layer_id + ".weight"] = block.weight.reshape(
+                -1, *layer.weight.size
+            )
+            if layer.has_bias():
+                flat_dict[layer_id + ".bias"] = block.bias.reshape(
+                    -1, *layer.bias.size
+                )
+        return flat_dict
+
     def from_dict(layer_collection, generator, data_dict):
         parts = []
         for k in layer_collection.layers.keys():

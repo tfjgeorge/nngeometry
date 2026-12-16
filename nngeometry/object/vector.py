@@ -281,6 +281,14 @@ class PVector:
         else:
             return NotImplementedError
 
+    def to_flat_dict(self):
+        flat_dict = {}
+        for layer_id, block in self.to_dict().items():
+            flat_dict[layer_id + ".weight"] = block.weight
+            if block.layer.has_bias():
+                flat_dict[layer_id + ".bias"] = block.bias
+        return flat_dict
+
     def _dict_to_flat(self):
         parts = []
         for layer_id, layer in self.layer_collection.layers.items():

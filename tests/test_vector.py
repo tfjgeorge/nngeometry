@@ -36,6 +36,21 @@ def test_from_dict_to_pvector():
             assert torch.norm(d1[k][1] - d2[k][1]) < eps
 
 
+def test_to_flat_dict():
+    model = nn.Sequential(nn.Linear(3, 2, bias=True), nn.Linear(2, 1, bias=False))
+    dict_vector = PVector.from_model(model)
+    flat_vector = PVector(
+        dict_vector.layer_collection, vector_repr=dict_vector.to_torch()
+    )
+
+    for vector in (dict_vector, flat_vector):
+        flat_dict = vector.to_flat_dict()
+        for layer_id, block in vector.to_dict().items():
+            torch.testing.assert_close(flat_dict[layer_id + ".weight"], block.weight)
+            if block.layer.has_bias():
+                torch.testing.assert_close(flat_dict[layer_id + ".bias"], block.bias)
+
+
 def test_pvector_block_conversions():
     model = nn.Sequential(nn.Linear(3, 2, bias=True))
     layer_collection = LayerCollection.from_model(model)
@@ -123,6 +138,15 @@ def test_pfmap_block_conversions():
     layer_block = pfmap.to_layer_block(layer_id)
     assert isinstance(layer_block, PFMapBlock)
     torch.testing.assert_close(layer_block.to_torch(), dense)
+    flat_dict = pfmap.to_flat_dict()
+    assert flat_dict[layer_id + ".weight"].shape == (20, *layer.weight.size)
+    assert flat_dict[layer_id + ".bias"].shape == (20, *layer.bias.size)
+    torch.testing.assert_close(
+        flat_dict[layer_id + ".weight"], weight.reshape(20, *layer.weight.size)
+    )
+    torch.testing.assert_close(
+        flat_dict[layer_id + ".bias"], bias.reshape(20, *layer.bias.size)
+    )
 
     no_bias_model = nn.Sequential(nn.Linear(3, 2, bias=False))
     no_bias_layer = next(
@@ -130,6 +154,17 @@ def test_pfmap_block_conversions():
     )
     no_bias_weight = torch.randn(4, 5, *no_bias_layer.weight.size)
     no_bias_block = PFMapBlock((no_bias_weight,), layer=no_bias_layer)
+    no_bias_layer_collection = LayerCollection.from_model(no_bias_model)
+    no_bias_pfmap = PFMapDense(
+        layer_collection=no_bias_layer_collection,
+        data=no_bias_block.to_torch(),
+    )
+    no_bias_flat_dict = no_bias_pfmap.to_flat_dict()
+    assert set(no_bias_flat_dict) == {"0.weight"}
+    torch.testing.assert_close(
+        no_bias_flat_dict["0.weight"],
+        no_bias_weight.reshape(20, *no_bias_layer.weight.size),
+    )
     torch.testing.assert_close(
         PFMapBlock(no_bias_block.to_torch(), layer=no_bias_layer).weight,
         no_bias_weight,
