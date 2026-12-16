@@ -137,6 +137,9 @@ class PVectorBlock:
     def __iter__(self):
         return iter(self.to_tuple())
 
+    def __getitem__(self, index):
+        return self.to_tuple()[index]
+
     def __add__(self, other):
         weight = self.weight + other.weight
         if self.layer.has_bias():
@@ -233,8 +236,8 @@ class PVector:
         for layer_id, layer in self.layer_collection.layers.items():
             mod = l_to_m[layer_id]
             if layer.has_bias():
-                mod.bias.data.copy_(dict_repr[layer_id][1])
-            mod.weight.data.copy_(dict_repr[layer_id][0])
+                mod.bias.data.copy_(dict_repr[layer_id].bias)
+            mod.weight.data.copy_(dict_repr[layer_id].weight)
 
     def add_to_model(self, model):
         """
@@ -247,8 +250,8 @@ class PVector:
         for layer_id, layer in self.layer_collection.layers.items():
             mod = l_to_m[layer_id]
             if layer.has_bias():
-                mod.bias.data.add_(dict_repr[layer_id][1])
-            mod.weight.data.add_(dict_repr[layer_id][0])
+                mod.bias.data.add_(dict_repr[layer_id].bias)
+            mod.weight.data.add_(dict_repr[layer_id].weight)
 
     @staticmethod
     def from_model_grad(model, layer_collection=None):
@@ -275,9 +278,9 @@ class PVector:
         if self.dict_repr is not None:
             dict_clone = dict()
             for k, v in self.dict_repr.items():
-                dict_clone[k] = PVectorBlock(
-                    tuple(part.clone() for part in v), layer=v.layer
-                )
+                weight = v.weight.clone()
+                data = (weight, v.bias.clone()) if v.layer.has_bias() else (weight,)
+                dict_clone[k] = PVectorBlock(data, layer=v.layer)
             return PVector(self.layer_collection, dict_repr=dict_clone)
         if self.vector_repr is not None:
             return PVector(self.layer_collection, vector_repr=self.vector_repr.clone())
@@ -289,9 +292,9 @@ class PVector:
         if self.dict_repr is not None:
             dict_detach = dict()
             for k, v in self.dict_repr.items():
-                dict_detach[k] = PVectorBlock(
-                    tuple(part.detach() for part in v), layer=v.layer
-                )
+                weight = v.weight.detach()
+                data = (weight, v.bias.detach()) if v.layer.has_bias() else (weight,)
+                dict_detach[k] = PVectorBlock(data, layer=v.layer)
             return PVector(self.layer_collection, dict_repr=dict_detach)
         if self.vector_repr is not None:
             return PVector(self.layer_collection, vector_repr=self.vector_repr.detach())
@@ -374,10 +377,10 @@ class PVector:
         """
         if self.dict_repr is not None:
             sum_p = 0
-            for l_id, l in self.layer_collection.layers.items():
-                sum_p += (self.dict_repr[l_id][0] ** p).sum()
-                if l.has_bias():
-                    sum_p += (self.dict_repr[l_id][1] ** p).sum()
+            for l_id, layer in self.layer_collection.layers.items():
+                sum_p += (self.dict_repr[l_id].weight**p).sum()
+                if layer.has_bias():
+                    sum_p += (self.dict_repr[l_id].bias**p).sum()
             return sum_p ** (1 / p)
         else:
             return torch.norm(self.vector_repr, p=p)
