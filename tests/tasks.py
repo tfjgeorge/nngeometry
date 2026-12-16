@@ -150,8 +150,8 @@ class SmallConvNet(nn.Module):
             self.l1 = WeightNorm2d(1, 6, 3, 2)
             self.l2 = WeightNorm2d(6, n_output, 2, 3)
         elif normalization == "transpose":
-            self.l1 = ConvTranspose2d(1, 6, (3, 2), 2)
-            self.l2 = ConvTranspose2d(6, n_output, (2, 3), 3, bias=False)
+            self.l1 = ConvTranspose2d(1, 4, (3, 2), 2)
+            self.l2 = ConvTranspose2d(4, n_output, (2, 3), 3, bias=False)
         else:
             raise NotImplementedError
 
@@ -176,8 +176,8 @@ class LinearFCNet(nn.Module):
 
 
 def get_linear_fc_task():
-    train_set = get_mnist1d_interpol(n_classes=2, subset=70)
-    train_loader = DataLoader(dataset=train_set, batch_size=30, shuffle=False)
+    train_set = get_mnist1d_interpol(n_classes=2, subset=35)
+    train_loader = DataLoader(dataset=train_set, batch_size=16, shuffle=False)
     net = LinearFCNet()
     to_device_model(net)
     net.eval()
@@ -263,8 +263,8 @@ class LinearConvNet(nn.Module):
 
 
 def get_linear_conv_task():
-    train_set = get_mnist1d_interpol(n_classes=2, subset=70)
-    train_loader = DataLoader(dataset=train_set, batch_size=30, shuffle=False)
+    train_set = get_mnist1d_interpol(n_classes=2, subset=35)
+    train_loader = DataLoader(dataset=train_set, batch_size=16, shuffle=False)
     net = LinearConvNet()
     to_device_model(net)
     net.eval()
@@ -292,8 +292,8 @@ class BatchNormFCLinearNet(nn.Module):
 
 
 def get_batchnorm_fc_linear_task():
-    train_set = get_mnist1d_interpol(subset=70)
-    train_loader = DataLoader(dataset=train_set, batch_size=30, shuffle=False)
+    train_set = get_mnist1d_interpol(subset=35)
+    train_loader = DataLoader(dataset=train_set, batch_size=16, shuffle=False)
     net = BatchNormFCLinearNet()
     to_device_model(net)
     net.eval()
@@ -329,8 +329,8 @@ class BatchNormConvLinearNet(nn.Module):
 
 
 def get_batchnorm_conv_linear_task():
-    train_set = get_mnist1d_interpol(subset=70)
-    train_loader = DataLoader(dataset=train_set, batch_size=30, shuffle=False)
+    train_set = get_mnist1d_interpol(subset=35)
+    train_loader = DataLoader(dataset=train_set, batch_size=16, shuffle=False)
     net = BatchNormConvLinearNet()
     to_device_model(net)
     net.eval()
@@ -364,8 +364,8 @@ class BatchNormConv1dLinearNet(nn.Module):
 
 
 def get_batchnorm_conv1d_linear_task():
-    train_set = get_mnist1d_interpol(subset=70)
-    train_loader = DataLoader(dataset=train_set, batch_size=30, shuffle=False)
+    train_set = get_mnist1d_interpol(subset=35)
+    train_loader = DataLoader(dataset=train_set, batch_size=16, shuffle=False)
     net = BatchNormConv1dLinearNet()
     to_device_model(net)
     net.eval()
@@ -411,8 +411,8 @@ class BatchNormNonLinearNet(nn.Module):
 
 
 def get_batchnorm_nonlinear_task():
-    train_set = get_mnist1d_interpol(subset=70)
-    train_loader = DataLoader(dataset=train_set, batch_size=30, shuffle=False)
+    train_set = get_mnist1d_interpol(subset=35)
+    train_loader = DataLoader(dataset=train_set, batch_size=16, shuffle=False)
     net = BatchNormNonLinearNet()
     to_device_model(net)
     net.eval()
@@ -457,8 +457,8 @@ def get_mnist1d_interpol(n_classes=None, subset=55, img_size=12):
 
 
 def get_fullyconnect_task(normalization="none", binary=False, freeze=False):
-    train_set = get_mnist1d_interpol(subset=70, n_classes=3)
-    train_loader = DataLoader(dataset=train_set, batch_size=30, shuffle=False)
+    train_set = get_mnist1d_interpol(subset=35, n_classes=3)
+    train_loader = DataLoader(dataset=train_set, batch_size=16, shuffle=False)
     if binary:
         net = FCNet(out_size=1, normalization=normalization)
     else:
@@ -477,8 +477,8 @@ def get_fullyconnect_task(normalization="none", binary=False, freeze=False):
 
 
 def get_lazy_fullyconnect_task():
-    train_set = get_mnist1d_interpol(subset=70, n_classes=3)
-    train_loader = DataLoader(dataset=train_set, batch_size=30, shuffle=False)
+    train_set = get_mnist1d_interpol(subset=35, n_classes=3)
+    train_loader = DataLoader(dataset=train_set, batch_size=16, shuffle=False)
     net = FCNet(out_size=3, normalization="lazy")
     to_device_model(net)
     net.eval()
@@ -523,9 +523,9 @@ def get_conv_cosine_task():
 
 def get_conv_task(normalization="none", small=False, binary=False):
     train_set = get_mnist1d_interpol(
-        subset=70, n_classes=2 if binary else 3, img_size=16 if small else 28
+        subset=35, n_classes=2 if binary else 3, img_size=16 if small else 28
     )
-    train_loader = DataLoader(dataset=train_set, batch_size=30, shuffle=False)
+    train_loader = DataLoader(dataset=train_set, batch_size=16, shuffle=False)
     if small:
         net = SmallConvNet(normalization=normalization, binary=binary)
     else:
@@ -559,8 +559,8 @@ def get_fullyconnect_onlylast_task():
 
 
 def get_fullyconnect_segm_task():
-    train_set = get_mnist1d_interpol(subset=70)
-    train_loader = DataLoader(dataset=train_set, batch_size=30, shuffle=False)
+    train_set = get_mnist1d_interpol(subset=35)
+    train_loader = DataLoader(dataset=train_set, batch_size=16, shuffle=False)
     net = FCNetSegmentation(out_size=3)
     to_device_model(net)
     net.eval()
@@ -590,8 +590,8 @@ class ConvNetWithSkipConnection(nn.Module):
 
 
 def get_conv_skip_task():
-    train_set = get_mnist1d_interpol(subset=70)
-    train_loader = DataLoader(dataset=train_set, batch_size=30, shuffle=False)
+    train_set = get_mnist1d_interpol(subset=35)
+    train_loader = DataLoader(dataset=train_set, batch_size=16, shuffle=False)
     net = ConvNetWithSkipConnection()
     to_device_model(net)
     net.eval()
@@ -625,8 +625,8 @@ class Conv1dNet(nn.Module):
 
 
 def get_conv1d_task(normalization="none"):
-    train_set = get_mnist1d_interpol(subset=70, img_size=28)
-    train_loader = DataLoader(dataset=train_set, batch_size=30, shuffle=False)
+    train_set = get_mnist1d_interpol(subset=35, img_size=28)
+    train_loader = DataLoader(dataset=train_set, batch_size=16, shuffle=False)
     net = Conv1dNet(normalization=normalization)
     to_device_model(net)
     net.eval()
@@ -657,8 +657,8 @@ class LayerNormNet(nn.Module):
 
 
 def get_layernorm_task(bias=True, rms_norm=False):
-    train_set = get_mnist1d_interpol(subset=70)
-    train_loader = DataLoader(dataset=train_set, batch_size=30, shuffle=False)
+    train_set = get_mnist1d_interpol(subset=35)
+    train_loader = DataLoader(dataset=train_set, batch_size=16, shuffle=False)
     net = LayerNormNet(out_size=3, bias=bias, rms_norm=rms_norm)
     to_device_model(net)
     net.eval()
@@ -688,8 +688,8 @@ class LayerNormConvNet(nn.Module):
 
 
 def get_layernorm_conv_task(bias=True, rms_norm=False):
-    train_set = get_mnist1d_interpol(subset=70, img_size=28)
-    train_loader = DataLoader(dataset=train_set, batch_size=30, shuffle=False)
+    train_set = get_mnist1d_interpol(subset=35, img_size=28)
+    train_loader = DataLoader(dataset=train_set, batch_size=16, shuffle=False)
     net = LayerNormConvNet(bias=bias, rms_norm=rms_norm)
     to_device_model(net)
     net.eval()
@@ -750,9 +750,9 @@ class Simplified_ViT(nn.Module):
 
 
 def get_vit_task(torch_attention=False, ignore_unsupported_layers=True):
-    train_set = get_mnist1d_interpol(subset=70, img_size=12)
-    train_loader = DataLoader(dataset=train_set, batch_size=30, shuffle=False)
-    net = Simplified_ViT(image_size=12, torch_attention=torch_attention, outputs=10)
+    train_set = get_mnist1d_interpol(subset=35, img_size=12)
+    train_loader = DataLoader(dataset=train_set, batch_size=16, shuffle=False)
+    net = Simplified_ViT(image_size=12, torch_attention=torch_attention, outputs=3)
     to_device_model(net)
     net.eval()
 
