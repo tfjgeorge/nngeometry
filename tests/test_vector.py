@@ -76,12 +76,6 @@ def test_pvector_block_conversions():
         PVectorBlock(dense, layer=layer)
     assert block.to_tuple()[0] is weight
     assert block.to_tuple()[1] is bias
-    homogeneous = torch.cat([weight.reshape(4, 5, 2, -1), bias.unsqueeze(-1)], dim=-1)
-    torch.testing.assert_close(block.to_torch_homogeneous(), homogeneous)
-    torch.testing.assert_close(
-        PFMapBlock.from_tensor_homogeneous(homogeneous, layer).to_torch_homogeneous(),
-        homogeneous,
-    )
 
     layer_id = next(iter(layer_collection.layers))
     vector = PVector(layer_collection, dict_repr={layer_id: (weight, bias)})
@@ -133,6 +127,14 @@ def test_pfmap_block_conversions():
     )
     assert block.to_tuple()[0] is weight
     assert block.to_tuple()[1] is bias
+    homogeneous = torch.cat(
+        [weight.reshape(4, 5, 2, -1), bias.unsqueeze(-1)], dim=-1
+    )
+    torch.testing.assert_close(block.to_torch_homogeneous(), homogeneous)
+    torch.testing.assert_close(
+        PFMapBlock.from_tensor_homogeneous(homogeneous, layer).to_torch_homogeneous(),
+        homogeneous,
+    )
 
     pfmap = PFMapDense(layer_collection=layer_collection, data=dense)
     layer_block = pfmap.to_layer_block(layer_id)
