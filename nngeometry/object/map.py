@@ -185,9 +185,8 @@ class PFMapBlockFactored:
     ``(outputs, examples, locations, output_features)`` only when an operation
     needs the factored layout. Biased layers append a homogeneous column of ones
     during expansion. Convolution locations use the row-major order of ``unfold``
-    and match the flattened spatial dimensions of output gradients. Embeddings
-    retain integer token indices rather than one-hot activations; their parameter
-    matrix is transposed relative to the other supported layer types.
+    and match the flattened spatial dimensions of output gradients. Transposed
+    parameter matrices use the corresponding reversed factor orientation.
 
     ``_raw`` distinguishes backend-stored ``(x, gy)`` from blocks that already
     contain expanded activations and output gradients; transformations can
@@ -227,15 +226,6 @@ class PFMapBlockFactored:
                 raise NotImplementedError(
                     "This layer does not support factored operations"
                 )
-            if self.layer.__class__.__name__ == "EmbeddingLayer":
-                from nngeometry.backend.torch_hooks.grads import (
-                    check_embedding_arguments,
-                )
-
-                check_embedding_arguments(self.mod)
-                if self.x.dtype not in (torch.int32, torch.int64):
-                    raise TypeError("Embedding indices must have an integer dtype")
-                return self.x.reshape(self.x.size(0), -1)
             return self._factory.expand_x(self.mod, self.layer, self.x)
         return self._activations
 
@@ -276,21 +266,20 @@ class PFMapBlockFactored:
     def from_dense(cls, data, layer):
         outputs, examples = data.shape[:2]
         dtype, device = data.dtype, data.device
-        if layer.__class__.__name__ == "EmbeddingLayer":
-            vocab_size, embedding_size = layer.weight.size
-            dense = data.reshape(outputs, examples, vocab_size, embedding_size)
-            activations = torch.eye(vocab_size, dtype=dtype, device=device)
-            activations = activations.unsqueeze(0).expand(examples, -1, -1)
-            activations = activations.repeat_interleave(embedding_size, dim=1)
-            basis = torch.eye(embedding_size, dtype=dtype, device=device)
-            gradients = (
-                dense.unsqueeze(-1)
-                * basis.view(1, 1, 1, embedding_size, embedding_size)
-            ).reshape(outputs, examples, vocab_size * embedding_size, embedding_size)
-            return cls((activations, gradients), layer=layer)
-
         n_rows = layer.weight.size[0]
         n_features = layer.weight.numel() // n_rows
+        if layer.transposed:
+            dense = data.reshape(outputs, examples, n_rows, n_features)
+            activations = torch.eye(n_rows, dtype=dtype, device=device)
+            activations = activations.unsqueeze(0).expand(examples, -1, -1)
+            activations = activations.repeat_interleave(n_features, dim=1)
+            basis = torch.eye(n_features, dtype=dtype, device=device)
+            gradients = (
+                dense.unsqueeze(-1)
+                * basis.view(1, 1, 1, n_features, n_features)
+            ).reshape(outputs, examples, n_rows * n_features, n_features)
+            return cls((activations, gradients), layer=layer)
+
         homogeneous = data.new_zeros(
             outputs, examples, n_rows, n_features + int(layer.has_bias())
         )
@@ -316,34 +305,14 @@ class PFMapBlockFactored:
     def weight(self):
         if self._raw and not self._supports_factored_operations:
             return self._dense_block().weight
-        if self.layer.__class__.__name__ == "EmbeddingLayer":
-            if self._raw:
-                from nngeometry.backend.torch_hooks.grads import FactoryMap
-
-                grad = self.gy.new_zeros(
-                    (*self.gy.shape[:2], self.layer.numel())
-                )
-                factory = FactoryMap[self.layer.__class__]
-                for output_index in range(self.gy.size(0)):
-                    factory.flat_grad(
-                        grad[output_index],
-                        self.mod,
-                        self.layer,
-                        self.x,
-                        self.gy[output_index],
-                    )
-                grad = grad.reshape(*grad.shape[:2], *self.layer.weight.size)
-            else:
-                grad = torch.einsum(
-                    "onsc,nsv->onvc", self.output_gradients, self.activations
-                )
-        else:
-            activations = (
-                self.activations[..., :-1]
-                if self.layer.has_bias()
-                else self.activations
-            )
-            grad = torch.einsum("onsc,nsa->onca", self.output_gradients, activations)
+        activations = (
+            self.activations[..., :-1]
+            if self.layer.has_bias()
+            else self.activations
+        )
+        grad = torch.einsum("onsc,nsa->onca", self.output_gradients, activations)
+        if self.layer.transposed:
+            grad = grad.transpose(-1, -2)
         return grad.reshape(*grad.shape[:2], *self.layer.weight.size)
 
     @property
@@ -377,20 +346,10 @@ class PFMapBlockFactored:
         """Apply this factored Jacobian block to a parameter-vector block."""
         if self._raw and not self._supports_factored_operations:
             return self._dense_block().jvp(vector_block)
-        if self.layer.__class__.__name__ == "EmbeddingLayer":
-            if self.activations.ndim == 3:
-                projected = torch.einsum(
-                    "nsv,ve->nse", self.activations, vector_block.weight
-                )
-            else:
-                projected = torch.nn.functional.embedding(
-                    self.activations, vector_block.weight
-                )
-        else:
-            weight = vector_block.weight.reshape(self.layer.weight.size[0], -1)
-            if self.layer.has_bias():
-                weight = torch.cat([weight, vector_block.bias.reshape(-1, 1)], dim=1)
-            projected = torch.einsum("nsa,ca->nsc", self.activations, weight)
+        weight = vector_block.weight.reshape(self.layer.weight.size[0], -1)
+        if self.layer.has_bias():
+            weight = torch.cat([weight, vector_block.bias.reshape(-1, 1)], dim=1)
+        projected = torch.einsum("nsa,ca->nsc", self.activations, weight)
         return torch.einsum("onsc,nsc->on", self.output_gradients, projected)
 
     def vjp(self, vector):
@@ -400,27 +359,16 @@ class PFMapBlockFactored:
         weighted = torch.einsum(
             "on,onsc->nsc", vector.to_torch(), self.output_gradients
         )
-        if self.layer.__class__.__name__ == "EmbeddingLayer":
-            if self._raw:
-                from nngeometry.backend.torch_hooks.grads import FactoryMap
-
-                grad = weighted.new_zeros((self.x.size(0), self.layer.numel()))
-                FactoryMap[self.layer.__class__].flat_grad(
-                    grad, self.mod, self.layer, self.x, weighted
-                )
-                grad = grad.reshape(self.x.size(0), *self.layer.weight.size)
-            else:
-                grad = torch.einsum("nsc,nsv->nvc", weighted, self.activations)
-            values = (grad.sum(dim=0).reshape(*self.layer.weight.size),)
+        grad = torch.einsum("nsc,nsa->ca", weighted, self.activations)
+        if self.layer.transposed:
+            grad = grad.transpose(-1, -2)
+        if self.layer.has_bias():
+            values = (
+                grad[..., :-1].reshape(*self.layer.weight.size),
+                grad[..., -1].reshape(*self.layer.bias.size),
+            )
         else:
-            grad = torch.einsum("nsc,nsa->ca", weighted, self.activations)
-            if self.layer.has_bias():
-                values = (
-                    grad[..., :-1].reshape(*self.layer.weight.size),
-                    grad[..., -1].reshape(*self.layer.bias.size),
-                )
-            else:
-                values = (grad.reshape(*self.layer.weight.size),)
+            values = (grad.reshape(*self.layer.weight.size),)
         return PVectorBlock(values, self.layer)
 
 
@@ -615,10 +563,7 @@ class PFMapBlocks(PFMap, AdjointMixin):
                             )
                             if block._raw
                             else (
-                                block.activations.to(device=kwargs["device"])
-                                if block.layer.__class__.__name__ == "EmbeddingLayer"
-                                and "device" in kwargs
-                                else block.activations.to(**kwargs)
+                                block.activations.to(**kwargs)
                             ),
                             block.gy.to(**kwargs)
                             if block._raw
