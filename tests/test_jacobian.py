@@ -153,10 +153,13 @@ def test_factored_backend_stores_raw_inputs(get_task):
     loader, layer_collection, _, model, function = get_task()
     factored = Jacobian(model, loader, function, PFMapBlocks, layer_collection)
 
-    for block in factored.data.values():
+    for layer_id, block in factored.data.items():
         if not isinstance(block, PFMapBlockFactored):
             continue
         assert block._raw
+        assert block.size() == torch.Size(
+            (factored.size(0), factored.size(1), layer_collection[layer_id].numel())
+        )
         assert block.x.shape[0] == len(loader.dataset)
         assert block.gy.shape[:2] == (factored.size(0), factored.size(1))
         assert block.activations.shape[1] == block.output_gradients.shape[2]
@@ -171,6 +174,9 @@ def test_factored_map_to_preserves_embedding_indices_and_converts_dtype():
     torch.testing.assert_close(
         converted.to_torch(), dense.to(dtype=torch.float64).to_torch()
     )
+    for block in converted.data.values():
+        assert not block._raw
+        assert block.size() == block.to_torch().size()
     assert all(
         block.to_torch().dtype == torch.float64 for block in converted.data.values()
     )

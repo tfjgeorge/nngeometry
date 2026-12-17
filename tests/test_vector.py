@@ -116,6 +116,8 @@ def test_pfmap_block_conversions():
 
     block = PFMapBlockDense((weight, bias), layer=layer)
     dense = torch.cat([weight.reshape(4, 5, -1), bias.reshape(4, 5, -1)], dim=-1)
+    assert block.size() == dense.size()
+    assert block.size(1) == 5
     torch.testing.assert_close(block.to_torch(), dense)
     torch.testing.assert_close(
         PFMapBlockDense.from_tensor(dense, layer).to_torch(), dense

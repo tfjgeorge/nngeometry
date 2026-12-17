@@ -149,6 +149,11 @@ class PFMapBlockDense:
         bias = self.bias.reshape(*self.bias.shape[: -len(self.layer.bias.size)], -1)
         return torch.cat([weight, bias], dim=-1)
 
+    def size(self, dim=None):
+        leading_shape = self.weight.shape[: -len(self.layer.weight.size)]
+        shape = torch.Size((*leading_shape, self.layer.numel()))
+        return shape if dim is None else shape[dim]
+
     def to_torch_homogeneous(self):
         """Return homogeneous layout used by KFAC operations."""
         weight_shape = self.layer.weight.size
@@ -166,9 +171,7 @@ class PFMapBlockDense:
 
     def jvp(self, vector_block):
         """Apply this dense Jacobian block to a parameter-vector block."""
-        return torch.einsum(
-            "onp,p->on", self.to_torch(), vector_block.to_torch()
-        )
+        return torch.einsum("onp,p->on", self.to_torch(), vector_block.to_torch())
 
     def vjp(self, vector):
         """Apply the transpose of this dense Jacobian block."""
@@ -225,8 +228,7 @@ class PFMapBlockFactored:
     @property
     def _supports_factored_operations(self):
         return not self._raw or (
-            self.mod is not None
-            and self._factory._supports_factored_operations
+            self.mod is not None and self._factory._supports_factored_operations
         )
 
     @property
@@ -272,53 +274,12 @@ class PFMapBlockFactored:
             )
         return PFMapBlockDense.from_tensor(dense, layer=self.layer)
 
-    @classmethod
-    def from_dense(cls, data, layer):
-        outputs, examples = data.shape[:2]
-        dtype, device = data.dtype, data.device
-        n_rows = layer.weight.size[0]
-        n_features = layer.weight.numel() // n_rows
-        if layer.transposed:
-            dense = data.reshape(outputs, examples, n_rows, n_features)
-            activations = torch.eye(n_rows, dtype=dtype, device=device)
-            activations = activations.unsqueeze(0).expand(examples, -1, -1)
-            activations = activations.repeat_interleave(n_features, dim=1)
-            basis = torch.eye(n_features, dtype=dtype, device=device)
-            gradients = (
-                dense.unsqueeze(-1)
-                * basis.view(1, 1, 1, n_features, n_features)
-            ).reshape(outputs, examples, n_rows * n_features, n_features)
-            return cls((activations, gradients), layer=layer)
-
-        homogeneous = data.new_zeros(
-            outputs, examples, n_rows, n_features + int(layer.has_bias())
-        )
-        homogeneous[..., :n_features] = data[..., : layer.weight.numel()].reshape(
-            outputs, examples, n_rows, n_features
-        )
-        if layer.has_bias():
-            homogeneous[..., -1] = data[..., layer.weight.numel() :].reshape(
-                outputs, examples, n_rows
-            )
-        activations = torch.eye(
-            homogeneous.size(-1), dtype=dtype, device=device
-        ).repeat(n_rows, 1)
-        activations = activations.expand(examples, -1, -1)
-        row_basis = torch.eye(n_rows, dtype=dtype, device=device)
-        gradients = (
-            homogeneous.unsqueeze(-1)
-            * row_basis.view(1, 1, n_rows, 1, n_rows)
-        ).reshape(outputs, examples, -1, n_rows)
-        return cls((activations, gradients), layer=layer)
-
     @property
     def weight(self):
         if self._raw and not self._supports_factored_operations:
             return self._dense_block().weight
         activations = (
-            self.activations[..., :-1]
-            if self.layer.has_bias()
-            else self.activations
+            self.activations[..., :-1] if self.layer.has_bias() else self.activations
         )
         grad = torch.einsum("onsc,nsa->onca", self.output_gradients, activations)
         if self.layer.transposed:
@@ -346,6 +307,15 @@ class PFMapBlockFactored:
         bias = self.bias
         bias = bias.reshape(*bias.shape[:2], -1)
         return torch.cat([weight, bias], dim=-1)
+
+    def size(self, dim=None):
+        if self._raw:
+            output_size, example_size = self.gy.size(0), self.x.size(0)
+        else:
+            output_size = self.output_gradients.size(0)
+            example_size = self.activations.size(0)
+        shape = torch.Size((output_size, example_size, self.layer.numel()))
+        return shape if dim is None else shape[dim]
 
     def to_tuple(self):
         if self._raw and not self._supports_factored_operations:
@@ -399,9 +369,7 @@ class PFMapBlockFactored:
                 self.activations.to(**kwargs),
                 self.output_gradients.to(**kwargs),
             )
-        return PFMapBlockFactored(
-            data, self.layer, mod=self.mod, raw=self._raw
-        )
+        return PFMapBlockFactored(data, self.layer, mod=self.mod, raw=self._raw)
 
     def __rmul__(self, scalar):
         data = (
@@ -409,9 +377,7 @@ class PFMapBlockFactored:
             if self._raw
             else (self.activations, scalar * self.output_gradients)
         )
-        return PFMapBlockFactored(
-            data, self.layer, mod=self.mod, raw=self._raw
-        )
+        return PFMapBlockFactored(data, self.layer, mod=self.mod, raw=self._raw)
 
 
 class PFMapBlocks(PFMap, AdjointMixin):
@@ -460,17 +426,9 @@ class PFMapBlocks(PFMap, AdjointMixin):
         ):
             raise TypeError("PFMapBlocks data must contain dense or factored blocks")
         self.data = data
-        if data:
-            first = next(iter(data.values()))
-            if isinstance(first, PFMapBlockFactored) and first._raw:
-                self._output_size, self._example_size = (
-                    first.gy.size(0),
-                    first.x.size(0),
-                )
-            else:
-                self._output_size, self._example_size = first.to_torch().shape[:2]
-        else:
-            self._output_size = self._example_size = 0
+        self._output_size, self._example_size = next(
+            iter(data.values())
+        ).size()[:2]
 
     @staticmethod
     def _make_factored_block(factors, layer, mod):
@@ -484,9 +442,6 @@ class PFMapBlocks(PFMap, AdjointMixin):
             (self._output_size, self._example_size, self.layer_collection.numel())
         )
         return shape if dim is None else shape[dim]
-
-    def to_torch_layer(self, layer_id):
-        return self.data[layer_id].to_tuple()
 
     def to_layer_block(self, layer_id):
         return self.data[layer_id]
@@ -574,10 +529,6 @@ class PFMapBlocks(PFMap, AdjointMixin):
                 layer_id: block.to(**kwargs) for layer_id, block in self.data.items()
             },
         )
-
-    @staticmethod
-    def from_dict(layer_collection, generator, data_dict):
-        return PFMapBlocks(layer_collection, generator=generator, data=data_dict)
 
 
 class PFMapDense(PFMap, AdjointMixin):
