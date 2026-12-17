@@ -574,6 +574,18 @@ class PBlockEKFAC(PBlock):
         result = torch.einsum("...ab,ka,lb->...kl", values, evecs_g, evecs_a)
         return PFMapBlockDense.from_tensor_homogeneous(result, layer=self.layer)
 
+    def project_to_kfe_pfmapblockfactored(self, values: PFMapBlockFactored):
+        evecs_a, evecs_g = self.evecs
+        activations = values.activations
+        output_gradients = values.output_gradients
+        projected_activations = torch.mm(
+            activations.reshape(-1, activations.size(-1)), evecs_a
+        ).reshape(*activations.shape[:-1], -1)
+        projected_gradients = torch.mm(
+            output_gradients.reshape(-1, output_gradients.size(-1)), evecs_g
+        ).reshape(*output_gradients.shape[:-1], -1)
+        return projected_activations, projected_gradients
+
     def mv(self, vector):
         projected = self.project_to_kfe(vector)
         diag = self.diag.reshape(projected.size())
@@ -591,27 +603,22 @@ class PBlockEKFAC(PBlock):
             return self.project_from_kfe_pfmapblockdense(projected)
 
         elif isinstance(values, PFMapBlockFactored):
+            projected = self.project_to_kfe_pfmapblockfactored(values)
             evecs_a, evecs_g = self.evecs
-            activations = values.activations
-            output_gradients = values.output_gradients
-            projected_activations = torch.mm(
-                activations.reshape(-1, activations.size(-1)), evecs_a
-            ).reshape(*activations.shape[:-1], -1)
-            projected_gradients = torch.mm(
-                output_gradients.reshape(-1, output_gradients.size(-1)), evecs_g
-            ).reshape(*output_gradients.shape[:-1], -1)
             if self.layer.transposed:
                 diag = self.diag.reshape(evecs_a.size(1), evecs_g.size(1)).t()
             else:
                 diag = self.diag.reshape(evecs_g.size(1), evecs_a.size(1))
+            projected_activations, projected_gradients = projected
             projected = torch.einsum(
-                "onsg,nsa,ga->onga", projected_gradients, projected_activations, diag
+                "onsg,nsa,ga->onga",
+                projected_gradients,
+                projected_activations,
+                diag,
             )
             if self.layer.transposed:
                 projected = projected.transpose(-1, -2)
-                evecs_a, evecs_g = evecs_g, evecs_a
-            result = torch.einsum("...ab,ka,lb->...kl", projected, evecs_g, evecs_a)
-            return PFMapBlockDense.from_tensor_homogeneous(result, layer=self.layer)
+            return self.project_from_kfe_pfmapblockdense(projected)
 
         else:
             raise NotImplementedError
@@ -634,6 +641,33 @@ class PBlockEKFAC(PBlock):
     def solvePFMap(self, values, regul=1e-8, solve="default"):
         if solve not in ("default", "lstsq"):
             raise NotImplementedError
+        if (
+            isinstance(values, PFMapBlockFactored)
+            and not values._supports_factored_operations
+        ):
+            values = values._dense_block()
+        if isinstance(values, PFMapBlockFactored):
+            projected = self.project_to_kfe_pfmapblockfactored(values)
+            evecs_a, evecs_g = self.evecs
+            if self.layer.transposed:
+                diag = self.diag.reshape(evecs_a.size(1), evecs_g.size(1)).t()
+            else:
+                diag = self.diag.reshape(evecs_g.size(1), evecs_a.size(1))
+            if solve == "default":
+                scale = 1 / (diag + regul)
+            else:
+                scale = torch.where(diag <= regul, 0, 1 / diag)
+            projected_activations, projected_gradients = projected
+            projected = torch.einsum(
+                "onsg,nsa,ga->onga",
+                projected_gradients,
+                projected_activations,
+                scale,
+            )
+            if self.layer.transposed:
+                projected = projected.transpose(-1, -2)
+            return self.project_from_kfe_pfmapblockdense(projected)
+
         projected = self.project_to_kfe_pfmapblockdense(values)
         diag = self.diag.reshape(*([1] * (projected.ndim - 2)), *projected.shape[-2:])
         if solve == "default":
@@ -653,7 +687,26 @@ class PBlockEKFAC(PBlock):
 
     def mapTMmap(self, values, reduction="sum"):
         if isinstance(values, PFMapBlockFactored):
-            return super().mapTMmap(values, reduction=reduction)
+            if not values._supports_factored_operations:
+                values = values._dense_block()
+            else:
+                projected_activations, projected_gradients = (
+                    self.project_to_kfe_pfmapblockfactored(values)
+                )
+                projected = torch.einsum(
+                    "onsg,nsa->onga", projected_gradients, projected_activations
+                )
+                if self.layer.transposed:
+                    projected = projected.transpose(-1, -2)
+                projected = projected.square() * self.diag.reshape(
+                    projected.shape[-2:]
+                )
+                quadratic = projected.sum(dim=(-2, -1))
+                if reduction == "sum":
+                    return quadratic.sum(dim=0)
+                if reduction == "diag":
+                    return quadratic
+                raise NotImplementedError
         projected = self.project_to_kfe_pfmapblockdense(values)
         leading_shape = projected.shape[:-2]
         projected = projected.reshape(-1, self.diag.numel()).square()

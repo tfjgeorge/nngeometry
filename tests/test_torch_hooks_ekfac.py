@@ -277,6 +277,34 @@ def test_ekfac_mmap_factored_map(get_task):
     expected = torch.matmul(factored.to_torch(), matrix.to_torch().t())
     torch.testing.assert_close(result.to_torch(), expected)
 
+    for layer_id, block in matrix.data.items():
+        factored_block = factored.to_layer_block(layer_id)
+        projected = block.project_to_kfe_pfmapblockfactored(factored_block)
+        assert isinstance(projected, tuple)
+        assert len(projected) == 2
+        projected_activations, projected_gradients = projected
+        projected_dense = torch.einsum(
+            "onsg,nsa->onga", projected_gradients, projected_activations
+        )
+        if block.layer.transposed:
+            projected_dense = projected_dense.transpose(-1, -2)
+        projected_dense = block.project_from_kfe_pfmapblockdense(projected_dense)
+        torch.testing.assert_close(
+            projected_dense.to_torch(), factored_block.to_torch()
+        )
+
+        dense_block = PFMapBlockDense(factored_block.to_tuple(), layer=block.layer)
+        solved_factored = block.solvePFMap(factored_block, regul=1e-6)
+        solved_dense = block.solvePFMap(dense_block, regul=1e-6)
+        torch.testing.assert_close(solved_factored.to_torch(), solved_dense.to_torch())
+
+        quadratic = block.mapTMmap(factored_block, reduction="diag")
+        dense_values = factored_block.to_torch()
+        direct = torch.einsum(
+            "...p,pq,...q->...", dense_values, block.to_torch(), dense_values
+        )
+        torch.testing.assert_close(quadratic, direct)
+
     dense = PFMapDense(
         layer_collection=lc,
         generator=generator,
