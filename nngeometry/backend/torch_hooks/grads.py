@@ -66,7 +66,7 @@ class JacobianFactory:
         buffer.add_(torch.mv(buffer_flat, v))
 
 
-class FactorizedJacobianFactory(JacobianFactory):
+class FactorableJacobianFactory(JacobianFactory):
     _supports_factored_operations = True
 
     @classmethod
@@ -154,7 +154,7 @@ class FactorizedJacobianFactory(JacobianFactory):
             )
 
 
-class LinearJacobianFactory(FactorizedJacobianFactory):
+class LinearJacobianFactory(FactorableJacobianFactory):
     @classmethod
     def flat_grad(cls, buffer, mod, layer, x, gy):
         bs = x.size(0)
@@ -235,7 +235,7 @@ class LinearJacobianFactory(FactorizedJacobianFactory):
         return gy.view(gy.size(0), -1, gy.size(-1))
 
 
-class Conv2dJacobianFactory(FactorizedJacobianFactory):
+class Conv2dJacobianFactory(FactorableJacobianFactory):
     @classmethod
     def flat_grad(cls, buffer, mod, layer, x, gy):
         bs = x.size(0)
@@ -455,7 +455,7 @@ class Affine1dJacobianFactory(JacobianFactory):
             buffer[:, w_numel:].add_(gy)
 
 
-class Conv1dJacobianFactory(FactorizedJacobianFactory):
+class Conv1dJacobianFactory(FactorableJacobianFactory):
     @classmethod
     def flat_grad(cls, buffer, mod, layer, x, gy):
         bs = x.size(0)
@@ -500,7 +500,7 @@ def check_embedding_arguments(mod):
             handle Embedding layers with default arguments""")
 
 
-class EmbeddingJacobianFactory(FactorizedJacobianFactory):
+class EmbeddingJacobianFactory(FactorableJacobianFactory):
     @classmethod
     def flat_grad(cls, buffer, mod, layer, x, gy):
         check_embedding_arguments(mod)
