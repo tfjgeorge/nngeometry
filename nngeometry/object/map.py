@@ -188,28 +188,9 @@ class PFMapFactoredBlock:
             raise ValueError("Factored layer map requires activations and gradients")
         self.layer = layer
         self.activations, self.output_gradients = data
-        if self.activations.ndim != 3 or self.output_gradients.ndim != 4:
-            raise ValueError("Factored data must have shapes (N,S,A) and (O,N,S,C)")
-        if self.output_gradients.shape[1:3] != self.activations.shape[:2]:
-            raise ValueError("Activations and output gradients are not aligned")
-        if self.layer.__class__.__name__ == "EmbeddingLayer":
-            expected_activation_features = layer.num_embeddings
-            expected_output_features = layer.embedding_dim
-        else:
-            expected_activation_features = layer.weight.numel() // layer.weight.size[0]
-            expected_activation_features += int(layer.has_bias())
-            expected_output_features = layer.weight.size[0]
-        if self.activations.size(-1) != expected_activation_features:
-            raise ValueError("Activation feature dimension does not match the layer")
-        if self.output_gradients.size(-1) != expected_output_features:
-            raise ValueError(
-                "Output-gradient feature dimension does not match the layer"
-            )
 
     def to_torch(self):
-        grad = torch.einsum(
-            "onsc,nsa->onca", self.output_gradients, self.activations
-        )
+        grad = torch.einsum("onsc,nsa->onca", self.output_gradients, self.activations)
         if self.layer.__class__.__name__ == "EmbeddingLayer":
             grad = grad.permute(0, 1, 3, 2)
             return grad.reshape(*grad.shape[:2], -1)
@@ -243,9 +224,7 @@ class PFMapFactoredBlock:
                     self.activations[example_index],
                 )
                 if self.layer.__class__.__name__ == "EmbeddingLayer":
-                    values = (
-                        grad.transpose(0, 1).reshape(*self.layer.weight.size),
-                    )
+                    values = (grad.transpose(0, 1).reshape(*self.layer.weight.size),)
                 elif self.layer.has_bias():
                     values = (
                         grad[..., :-1].reshape(*self.layer.weight.size),
@@ -253,9 +232,7 @@ class PFMapFactoredBlock:
                     )
                 else:
                     values = (grad.reshape(*self.layer.weight.size),)
-                per_example.append(
-                    pblock.vTMv(PVectorBlock(values, layer=self.layer))
-                )
+                per_example.append(pblock.vTMv(PVectorBlock(values, layer=self.layer)))
             quadratic.append(torch.stack(per_example))
         quadratic = torch.stack(quadratic)
         if reduction == "sum":
@@ -282,9 +259,7 @@ class PFMapFactoredBlock:
                     )
                     rows.append(pblock.mv(vector).to_torch())
                 transformed.append(torch.stack(rows))
-            return PFMapDenseBlock.from_tensor(
-                torch.stack(transformed), self.layer
-            )
+            return PFMapDenseBlock.from_tensor(torch.stack(transformed), self.layer)
 
         # Multiplication by a parameter block generally destroys the separable
         # activation-gradient form; materialize only this layer's block.
@@ -673,9 +648,7 @@ class PFMapFactored(PFMap, AdjointMixin):
                     )
                 vectors.append(PVector(self.layer_collection, dict_repr=blocks))
         result = torch.stack(
-            [
-                self.jvp(vector).to_torch() for vector in vectors
-            ],
+            [self.jvp(vector).to_torch() for vector in vectors],
             dim=-1,
         ).reshape(self.size(0), self.size(1), pfmap.size(0), pfmap.size(1))
         from nngeometry.object.fspace import FMatDense
