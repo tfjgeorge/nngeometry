@@ -414,3 +414,24 @@ def test_fspace_dense_multiplication_with_factored_map():
     with pytest.warns(UserWarning, match="loses the memory benefit"):
         factored_product = (fmat @ factored).to_torch()
     torch.testing.assert_close(factored_product, (fmat @ dense).to_torch())
+
+
+def test_fspace_dense_solve_with_factored_map():
+    loader, layer_collection, _, model, function = get_fullyconnect_task()
+    dense = Jacobian(model, loader, function, PFMapDense, layer_collection)
+    factored = Jacobian(model, loader, function, PFMapBlocks, layer_collection)
+    fmat = FMatDense(
+        layer_collection,
+        generator=None,
+        data=torch.eye(dense.size(0) * dense.size(1)).reshape(
+            dense.size(0), dense.size(1), dense.size(0), dense.size(1)
+        ),
+    )
+
+    assert any(
+        isinstance(block, PFMapBlockFactored) for block in factored.data.values()
+    )
+    torch.testing.assert_close(
+        fmat.solve(factored, regul=1e-4).to_torch(),
+        fmat.solve(dense, regul=1e-4).to_torch(),
+    )
