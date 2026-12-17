@@ -110,6 +110,12 @@ def test_pspace_ekfac_vs_direct():
         assert isinstance(M_ekfac, PMatBlockDiag)
         assert all(isinstance(block, PBlockEKFAC) for block in M_ekfac.data.values())
         v = random_pvector(lc, device=device, dtype=torch.double)
+        for layer_id, block in M_ekfac.data.items():
+            vector_block = v.to_pvectorblock_layer(layer_id)
+            projected = block.project_to_kfe(vector_block)
+            assert isinstance(projected, torch.Tensor)
+            round_trip = block.project_from_kfe(projected)
+            torch.testing.assert_close(round_trip.to_torch(), vector_block.to_torch())
 
         # the second time we will have called update_diag
         for i in range(2):

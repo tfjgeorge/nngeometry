@@ -544,15 +544,24 @@ class PBlockEKFAC(PBlock):
     def get_diag(self, split_weight_bias=True):
         return torch.diag(self.to_torch(split_weight_bias=split_weight_bias))
 
-    def mv(self, vector):
+    def project_to_kfe(self, vector: PVectorBlock):
         evecs_a, evecs_g = self.evecs
         if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
         values = vector.to_torch_homogeneous()
-        projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
-        diag = self.diag.reshape(projected.size())
-        result = torch.mm(torch.mm(evecs_g, projected * diag), evecs_a.t())
+        return torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
+
+    def project_from_kfe(self, vector):
+        evecs_a, evecs_g = self.evecs
+        if self.layer.transposed:
+            evecs_a, evecs_g = evecs_g, evecs_a
+        result = torch.mm(torch.mm(evecs_g, vector), evecs_a.t())
         return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
+
+    def mv(self, vector):
+        projected = self.project_to_kfe(vector)
+        diag = self.diag.reshape(projected.size())
+        return self.project_from_kfe(projected * diag)
 
     def mmap(self, values):
         if (
@@ -601,28 +610,19 @@ class PBlockEKFAC(PBlock):
             raise NotImplementedError
 
     def vTMv(self, vector):
-        evecs_a, evecs_g = self.evecs
-        if self.layer.transposed:
-            evecs_a, evecs_g = evecs_g, evecs_a
-        values = vector.to_torch_homogeneous()
-        projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
+        projected = self.project_to_kfe(vector)
         return torch.sum(projected.square() * self.diag.reshape(projected.size()))
 
     def solvePVec(self, vector, regul=1e-8, solve="default"):
         if solve not in ("default", "lstsq"):
             raise NotImplementedError
-        evecs_a, evecs_g = self.evecs
-        if self.layer.transposed:
-            evecs_a, evecs_g = evecs_g, evecs_a
-        values = vector.to_torch_homogeneous()
-        projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
+        projected = self.project_to_kfe(vector)
         diag = self.diag.reshape(projected.size())
         if solve == "default":
             projected = projected / (diag + regul)
         else:
             projected = torch.where(diag <= regul, 0, projected / diag)
-        result = torch.mm(torch.mm(evecs_g, projected), evecs_a.t())
-        return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
+        return self.project_from_kfe(projected)
 
     def solvePFMap(self, values, regul=1e-8, solve="default"):
         if solve not in ("default", "lstsq"):
