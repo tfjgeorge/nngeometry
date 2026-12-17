@@ -238,7 +238,7 @@ def test_ekfac_mmap_factored_map(get_task):
     dense_result = matrix.mmap(dense)
     assert isinstance(dense_result, PFMapBlocks)
     assert all(
-        isinstance(block, PFMapBlockFactored) for block in dense_result.data.values()
+        isinstance(block, PFMapBlockDense) for block in dense_result.data.values()
     )
     torch.testing.assert_close(
         dense_result.to_torch(), torch.matmul(dense.to_torch(), matrix.to_torch().t())

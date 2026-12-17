@@ -570,11 +570,8 @@ class PBlockEKFAC(PBlock):
             )
             projected = projected * self.diag.reshape(projected.shape[-2:])
             result = torch.einsum("ijkl,ak,bl->ijab", projected, evecs_g, evecs_a)
-            dense_result = PFMapBlockDense.from_tensor_homogeneous(
+            return PFMapBlockDense.from_tensor_homogeneous(
                 result, layer=self.layer
-            )
-            return PFMapBlockDense.from_dense(
-                dense_result.to_torch(), layer=self.layer
             )
 
         elif isinstance(values, PFMapBlockFactored):

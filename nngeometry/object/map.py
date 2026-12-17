@@ -357,6 +357,8 @@ class PFMapBlockFactored:
         if self._raw and not self._supports_factored_operations:
             return self._dense_block().jvp(vector_block)
         weight = vector_block.weight.reshape(self.layer.weight.size[0], -1)
+        if self.layer.transposed:
+            weight = weight.transpose(-1, -2)
         if self.layer.has_bias():
             weight = torch.cat([weight, vector_block.bias.reshape(-1, 1)], dim=1)
         projected = torch.einsum("nsa,ca->nsc", self.activations, weight)
