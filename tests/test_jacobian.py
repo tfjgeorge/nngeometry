@@ -178,6 +178,14 @@ def test_factored_embedding_map_quadratic_form():
     loader, layer_collection, _, model, function = get_embedding_task()
     dense = Jacobian(model, loader, function, PFMapDense, layer_collection)
     factored = Jacobian(model, loader, function, PFMapFactored, layer_collection)
+    embedding_block = factored.to_layer_block("embedding_layer")
+    assert embedding_block.activations.dtype in (torch.int32, torch.int64)
+    assert embedding_block.activations.shape[-1] == 4
+    assert embedding_block.activations.numel() < (
+        embedding_block.activations.size(0)
+        * embedding_block.activations.size(1)
+        * layer_collection["embedding_layer"].num_embeddings
+    )
     blocks = {
         layer_id: PBlockDense(
             torch.eye(layer.numel(), dtype=dense.to_torch().dtype), layer

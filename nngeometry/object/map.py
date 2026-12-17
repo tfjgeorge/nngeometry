@@ -173,8 +173,8 @@ class PFMapFactoredBlock:
     output_features)``. Biased layers append a homogeneous column of ones to
     activations. Convolution locations use the row-major order of ``unfold``
     and match the flattened spatial dimensions of output gradients. Embeddings
-    use one-hot activations over vocabulary entries; their parameter matrix is
-    transposed relative to the other supported layer types.
+    store integer token indices rather than one-hot activations; their parameter
+    matrix is transposed relative to the other supported layer types.
     """
 
     def __init__(self, data, layer):
@@ -185,14 +185,47 @@ class PFMapFactoredBlock:
         self.layer = layer
         self.activations, self.output_gradients = data
 
+    def contract(self, gradients, indices=None):
+        """Contract output gradients with activations into parameter gradients."""
+        if self.layer.__class__.__name__ != "EmbeddingLayer":
+            return torch.einsum("...sc,nsa->...nca", gradients, self.activations)
+
+        indices = self.activations if indices is None else indices
+        single_example = indices.ndim == 1
+        if single_example:
+            indices = indices.unsqueeze(0)
+            gradients = gradients.unsqueeze(-3)
+
+        n_examples, locations = indices.shape
+        output_features = gradients.size(-1)
+        groups = gradients.shape[:-3]
+        gradients = gradients.reshape(-1, n_examples, locations, output_features)
+        n_groups = gradients.size(0)
+        vocab_size = self.layer.weight.size[0]
+        offsets = (
+            torch.arange(n_groups * n_examples, device=indices.device)
+            .reshape(n_groups, n_examples, 1)
+            * vocab_size
+        )
+        scatter_indices = (indices.unsqueeze(0) + offsets).reshape(-1)
+        result = gradients.new_zeros(
+            (n_groups * n_examples * vocab_size, output_features)
+        )
+        result.index_add_(0, scatter_indices, gradients.reshape(-1, output_features))
+        result = result.reshape(*groups, n_examples, vocab_size, output_features)
+        return result.squeeze(-3) if single_example else result
+
     @property
     def weight(self):
-        activations = (
-            self.activations[..., :-1] if self.layer.has_bias() else self.activations
-        )
-        grad = torch.einsum("onsc,nsa->onca", self.output_gradients, activations)
         if self.layer.__class__.__name__ == "EmbeddingLayer":
-            grad = grad.transpose(-1, -2)
+            grad = self.contract(self.output_gradients)
+        else:
+            activations = (
+                self.activations[..., :-1]
+                if self.layer.has_bias()
+                else self.activations
+            )
+            grad = torch.einsum("onsc,nsa->onca", self.output_gradients, activations)
         return grad.reshape(*grad.shape[:2], *self.layer.weight.size)
 
     @property
@@ -279,15 +312,17 @@ class PFMapBlocks(PFMap, AdjointMixin):
                 weighted = torch.einsum(
                     "on,onsc->nsc", vector.to_torch(), block.output_gradients
                 )
-                grad = torch.einsum("nsc,nsa->ca", weighted, block.activations)
                 if layer.__class__.__name__ == "EmbeddingLayer":
-                    values = (grad.transpose(0, 1).reshape(*layer.weight.size),)
+                    grad = block.contract(weighted)
+                    values = (grad.sum(dim=0).reshape(*layer.weight.size),)
                 elif layer.has_bias():
+                    grad = torch.einsum("nsc,nsa->ca", weighted, block.activations)
                     values = (
                         grad[..., :-1].reshape(*layer.weight.size),
                         grad[..., -1].reshape(*layer.bias.size),
                     )
                 else:
+                    grad = torch.einsum("nsc,nsa->ca", weighted, block.activations)
                     values = (grad.reshape(*layer.weight.size),)
                 result[layer_id] = PVectorBlock(values, layer)
             else:
@@ -538,7 +573,7 @@ class PFMapFactored(PFMap, AdjointMixin):
         layer = block.layer
         activations = block.activations
         if layer.__class__.__name__ == "EmbeddingLayer":
-            return torch.einsum("nsv,ve->nse", activations, vector_block.weight)
+            return torch.nn.functional.embedding(activations, vector_block.weight)
         weight = vector_block.weight.reshape(layer.weight.size[0], -1)
         if layer.has_bias():
             weight = torch.cat([weight, vector_block.bias.reshape(-1, 1)], dim=1)
@@ -564,14 +599,15 @@ class PFMapFactored(PFMap, AdjointMixin):
             weighted_gradients = torch.einsum(
                 "on,onsc->nsc", output_values, block.output_gradients
             )
+            layer = block.layer
+            if layer.__class__.__name__ == "EmbeddingLayer":
+                parameter_matrix = block.contract(weighted_gradients)
+                weight = parameter_matrix.sum(dim=0).reshape(*layer.weight.size)
+                result[layer_id] = (weight,)
+                continue
             parameter_matrix = torch.einsum(
                 "nsc,nsa->ca", weighted_gradients, block.activations
             )
-            layer = block.layer
-            if layer.__class__.__name__ == "EmbeddingLayer":
-                weight = parameter_matrix.transpose(0, 1).reshape(*layer.weight.size)
-                result[layer_id] = (weight,)
-                continue
             if layer.has_bias():
                 weight = parameter_matrix[:, :-1].reshape(*layer.weight.size)
                 bias = parameter_matrix[:, -1].reshape(*layer.bias.size)
@@ -711,7 +747,13 @@ class PFMapFactored(PFMap, AdjointMixin):
             {
                 layer_id: PFMapFactoredBlock(
                     (
-                        block.activations.to(**kwargs),
+                        (
+                            block.activations.to(device=kwargs["device"])
+                            if "device" in kwargs
+                            else block.activations
+                        )
+                        if block.layer.__class__.__name__ == "EmbeddingLayer"
+                        else block.activations.to(**kwargs),
                         block.output_gradients.to(**kwargs),
                     ),
                     block.layer,

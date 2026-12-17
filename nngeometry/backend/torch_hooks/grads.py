@@ -742,10 +742,7 @@ class EmbeddingJacobianFactory(JacobianFactory):
         check_embedding_arguments(mod)
         if x.dtype not in (torch.int32, torch.int64):
             raise TypeError("Embedding indices must have an integer dtype")
-        return F.one_hot(
-            x.to(torch.long).reshape(x.size(0), -1),
-            num_classes=layer.num_embeddings,
-        ).to(dtype=mod.weight.dtype)
+        return x.reshape(x.size(0), -1)
 
     @classmethod
     def output_derivatives(cls, mod, layer, gy):

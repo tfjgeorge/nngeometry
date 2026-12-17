@@ -95,22 +95,27 @@ class PBlock(ABC):
             for output_index in range(outputs):
                 per_example = []
                 for example_index in range(examples):
-                    grad = torch.einsum(
-                        "sc,sa->ca",
-                        values.output_gradients[output_index, example_index],
-                        values.activations[example_index],
-                    )
                     if values.layer.__class__.__name__ == "EmbeddingLayer":
-                        components = (
-                            grad.transpose(0, 1).reshape(*self.layer.weight.size),
+                        grad = values.contract(
+                            values.output_gradients[output_index, example_index],
+                            indices=values.activations[example_index],
                         )
-                    elif self.layer.has_bias():
                         components = (
-                            grad[..., :-1].reshape(*self.layer.weight.size),
-                            grad[..., -1].reshape(*self.layer.bias.size),
+                            grad.reshape(*self.layer.weight.size),
                         )
                     else:
-                        components = (grad.reshape(*self.layer.weight.size),)
+                        grad = torch.einsum(
+                            "sc,sa->ca",
+                            values.output_gradients[output_index, example_index],
+                            values.activations[example_index],
+                        )
+                        if self.layer.has_bias():
+                            components = (
+                                grad[..., :-1].reshape(*self.layer.weight.size),
+                                grad[..., -1].reshape(*self.layer.bias.size),
+                            )
+                        else:
+                            components = (grad.reshape(*self.layer.weight.size),)
                     per_example.append(
                         self.vTMv(PVectorBlock(components, layer=self.layer))
                     )
@@ -521,9 +526,12 @@ class PBlockEKFAC(PBlock):
         evecs_a, evecs_g = self.evecs
         activations = values.activations
         output_gradients = values.output_gradients
-        projected_activations = torch.mm(
-            activations.reshape(-1, activations.size(-1)), evecs_a
-        ).reshape(*activations.shape[:-1], -1)
+        if self.layer.__class__.__name__ == "EmbeddingLayer":
+            projected_activations = torch.nn.functional.embedding(activations, evecs_a)
+        else:
+            projected_activations = torch.mm(
+                activations.reshape(-1, activations.size(-1)), evecs_a
+            ).reshape(*activations.shape[:-1], -1)
         projected_gradients = torch.mm(
             output_gradients.reshape(-1, output_gradients.size(-1)), evecs_g
         ).reshape(*output_gradients.shape[:-1], -1)
