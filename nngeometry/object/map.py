@@ -185,12 +185,54 @@ class PFMapFactoredBlock:
         self.layer = layer
         self.activations, self.output_gradients = data
 
+    @classmethod
+    def from_dense(cls, data, layer):
+        outputs, examples = data.shape[:2]
+        dtype, device = data.dtype, data.device
+        if layer.__class__.__name__ == "EmbeddingLayer":
+            vocab_size, embedding_size = layer.weight.size
+            dense = data.reshape(outputs, examples, vocab_size, embedding_size)
+            activations = torch.eye(vocab_size, dtype=dtype, device=device)
+            activations = activations.unsqueeze(0).expand(examples, -1, -1)
+            activations = activations.repeat_interleave(embedding_size, dim=1)
+            basis = torch.eye(embedding_size, dtype=dtype, device=device)
+            gradients = (
+                dense.unsqueeze(-1)
+                * basis.view(1, 1, 1, embedding_size, embedding_size)
+            ).reshape(outputs, examples, vocab_size * embedding_size, embedding_size)
+            return cls((activations, gradients), layer=layer)
+
+        n_rows = layer.weight.size[0]
+        n_features = layer.weight.numel() // n_rows
+        homogeneous = data.new_zeros(
+            outputs, examples, n_rows, n_features + int(layer.has_bias())
+        )
+        homogeneous[..., :n_features] = data[..., : layer.weight.numel()].reshape(
+            outputs, examples, n_rows, n_features
+        )
+        if layer.has_bias():
+            homogeneous[..., -1] = data[..., layer.weight.numel() :].reshape(
+                outputs, examples, n_rows
+            )
+        activations = torch.eye(
+            homogeneous.size(-1), dtype=dtype, device=device
+        ).repeat(n_rows, 1)
+        activations = activations.expand(examples, -1, -1)
+        row_basis = torch.eye(n_rows, dtype=dtype, device=device)
+        gradients = (
+            homogeneous.unsqueeze(-1)
+            * row_basis.view(1, 1, n_rows, 1, n_rows)
+        ).reshape(outputs, examples, -1, n_rows)
+        return cls((activations, gradients), layer=layer)
+
     def contract(self, gradients, indices=None):
         """Contract output gradients with activations into parameter gradients."""
         if self.layer.__class__.__name__ != "EmbeddingLayer":
             return torch.einsum("...sc,nsa->...nca", gradients, self.activations)
 
         indices = self.activations if indices is None else indices
+        if indices.ndim == 3:
+            return torch.einsum("...nsc,nsv->...nvc", gradients, indices)
         single_example = indices.ndim == 1
         if single_example:
             indices = indices.unsqueeze(0)
@@ -504,9 +546,13 @@ class PFMapFactored(PFMap, AdjointMixin):
         if data is not None:
             self.data = {
                 layer_id: (
-                    block
-                    if isinstance(block, PFMapFactoredBlock)
-                    else PFMapFactoredBlock(block, layer_collection.layers[layer_id])
+                block
+                if isinstance(block, PFMapFactoredBlock)
+                else PFMapFactoredBlock.from_dense(
+                    block.to_torch(), layer=layer_collection.layers[layer_id]
+                )
+                if isinstance(block, PFMapDenseBlock)
+                else PFMapFactoredBlock(block, layer_collection.layers[layer_id])
                 )
                 for layer_id, block in data.items()
             }
@@ -561,6 +607,8 @@ class PFMapFactored(PFMap, AdjointMixin):
         layer = block.layer
         activations = block.activations
         if layer.__class__.__name__ == "EmbeddingLayer":
+            if activations.ndim == 3:
+                return torch.einsum("nsv,ve->nse", activations, vector_block.weight)
             return torch.nn.functional.embedding(activations, vector_block.weight)
         weight = vector_block.weight.reshape(layer.weight.size[0], -1)
         if layer.has_bias():

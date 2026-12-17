@@ -11,7 +11,7 @@ from tasks import (
 from utils import check_ratio
 
 from nngeometry.backend import TorchHooksJacobianBackend
-from nngeometry.object.map import PFMapDense, PFMapFactored
+from nngeometry.object.map import PFMapDense, PFMapFactored, PFMapFactoredBlock
 from nngeometry.object.pspace import PMatBlockDiag, PMatEKFAC, PMatKFAC
 from nngeometry.object.pspace.pblocks import PBlockEKFAC
 from nngeometry.object.vector import random_pvector
@@ -220,6 +220,10 @@ def test_ekfac_mmap_factored_map(get_task):
     factored = PFMapFactored(generator=generator, examples=loader, layer_collection=lc)
 
     result = matrix.mmap(factored)
+    assert isinstance(result, PFMapFactored)
+    assert all(
+        isinstance(block, PFMapFactoredBlock) for block in result.data.values()
+    )
     expected = torch.matmul(factored.to_torch(), matrix.to_torch().t())
     torch.testing.assert_close(result.to_torch(), expected)
 
@@ -228,12 +232,27 @@ def test_ekfac_mmap_factored_map(get_task):
         generator=generator,
         data=factored.to_torch(),
     )
+    dense_result = matrix.mmap(dense)
+    assert isinstance(dense_result, PFMapFactored)
+    assert all(
+        isinstance(block, PFMapFactoredBlock) for block in dense_result.data.values()
+    )
     torch.testing.assert_close(
-        matrix.mmap(dense).to_torch(),
-        torch.matmul(dense.to_torch(), matrix.to_torch().t()),
+        dense_result.to_torch(), torch.matmul(dense.to_torch(), matrix.to_torch().t())
     )
 
     layer_id = next(iter(lc.layers))
+    dense_block_result = matrix.data[layer_id].mmap(
+        dense.to_layer_block(layer_id)
+    )
+    dense_block_expected = torch.matmul(
+        dense.to_layer_block(layer_id).to_torch(),
+        matrix.data[layer_id].to_torch().t(),
+    )
+    torch.testing.assert_close(
+        dense_block_result.to_torch(), dense_block_expected
+    )
+
     block_result = matrix.data[layer_id].mmap(factored.to_layer_block(layer_id))
     block_expected = torch.matmul(
         factored.to_layer_block(layer_id).to_torch(),
@@ -244,8 +263,7 @@ def test_ekfac_mmap_factored_map(get_task):
 
 def test_ekfac_kfac_vs_one_iter_kpsvd():
     """
-    Check that EKFAC using KPSVD matrix Kronecker blocks is closer than using KFAC blocks
-    to the BlockDiag one in the sense of the Frobenius norm
+    Check that KPSVD-based EKFAC is closer to the BlockDiag matrix than KFAC is.
     """
     for get_task in [
         get_fullyconnect_task,

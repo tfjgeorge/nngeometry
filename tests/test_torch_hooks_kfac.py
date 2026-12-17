@@ -176,14 +176,10 @@ def test_pblock_kfac_mmap(get_task):
     factored = PFMapFactored(generator=generator, examples=loader, layer_collection=lc)
 
     result = matrix.mmap(factored)
+    assert isinstance(result, PFMapFactored)
     expected = torch.matmul(factored.to_torch(), matrix.to_torch().t())
     torch.testing.assert_close(result.to_torch(), expected)
-    for layer_id, layer in lc.layers.items():
-        block_result = result.to_layer_block(layer_id)
-        if layer.__class__.__name__ == "EmbeddingLayer":
-            assert not isinstance(block_result, PFMapFactoredBlock)
-        else:
-            assert isinstance(block_result, PFMapFactoredBlock)
+    assert all(isinstance(block, PFMapFactoredBlock) for block in result.data.values())
 
     dense = PFMapDense(
         layer_collection=lc,
@@ -191,6 +187,7 @@ def test_pblock_kfac_mmap(get_task):
         data=factored.to_torch(),
     )
     dense_result = matrix.mmap(dense)
+    assert isinstance(dense_result, PFMapFactored)
     torch.testing.assert_close(
         dense_result.to_torch(),
         torch.matmul(dense.to_torch(), matrix.to_torch().t()),

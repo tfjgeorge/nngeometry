@@ -15,7 +15,6 @@ from nngeometry.layercollection import (
 from nngeometry.object.map import (
     PFMap,
     PFMapAdjoint,
-    PFMapBlocks,
     PFMapDense,
     PFMapFactored,
 )
@@ -648,7 +647,11 @@ class PMatBlockDiag(PMatAbstract):
             layer_id: self.data[layer_id].mmap(pfmap.to_layer_block(layer_id))
             for layer_id in self.layer_collection.layers
         }
-        return PFMapBlocks(pfmap.layer_collection, blocks)
+        return PFMapFactored(
+            layer_collection=pfmap.layer_collection,
+            generator=pfmap.generator,
+            data=blocks,
+        )
 
     def solvePVec(self, x, regul=1e-8, solve="solve", **kwargs):
         out_dict = {}

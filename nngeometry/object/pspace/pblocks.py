@@ -100,9 +100,7 @@ class PBlock(ABC):
                             values.output_gradients[output_index, example_index],
                             indices=values.activations[example_index],
                         )
-                        components = (
-                            grad.reshape(*self.layer.weight.size),
-                        )
+                        components = (grad.reshape(*self.layer.weight.size),)
                     else:
                         grad = torch.einsum(
                             "sc,sa->ca",
@@ -330,18 +328,9 @@ class PBlockKFAC(PBlock):
                 activations.reshape(-1, activations.size(-1)), activation_factor
             ).reshape(*activations.shape[:-1], -1)
             output_gradients = torch.mm(
-                values.output_gradients.reshape(
-                    -1, values.output_gradients.size(-1)
-                ),
+                values.output_gradients.reshape(-1, values.output_gradients.size(-1)),
                 gradient_factor,
             ).reshape(*values.output_gradients.shape[:-1], -1)
-            if self.layer.__class__.__name__ == "EmbeddingLayer":
-                dense = torch.einsum(
-                    "onsc,nsv->onvc", output_gradients, transformed_activations
-                )
-                return PFMapDenseBlock.from_tensor(
-                    dense.reshape(*dense.shape[:2], -1), layer=self.layer
-                )
             return PFMapFactoredBlock(
                 (transformed_activations, output_gradients), layer=self.layer
             )
@@ -565,33 +554,53 @@ class PBlockEKFAC(PBlock):
         return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
 
     def mmap(self, values):
-        if not isinstance(values, PFMapFactoredBlock):
-            return super().mmap(values)
+        if isinstance(values, PFMapDenseBlock):
+            evecs_a, evecs_g = self.evecs
+            if self.layer.transposed:
+                evecs_a, evecs_g = evecs_g, evecs_a
+            values_homogeneous = values.to_torch_homogeneous()
+            projected = torch.einsum(
+                "ijkl,ka,lb->ijab", values_homogeneous, evecs_g, evecs_a
+            )
+            projected = projected * self.diag.reshape(projected.shape[-2:])
+            result = torch.einsum("ijkl,ak,bl->ijab", projected, evecs_g, evecs_a)
+            dense_result = PFMapDenseBlock.from_tensor_homogeneous(
+                result, layer=self.layer
+            )
+            return PFMapFactoredBlock.from_dense(
+                dense_result.to_torch(), layer=self.layer
+            )
 
-        evecs_a, evecs_g = self.evecs
-        activations = values.activations
-        output_gradients = values.output_gradients
-        if self.layer.__class__.__name__ == "EmbeddingLayer":
-            projected_activations = torch.nn.functional.embedding(activations, evecs_a)
+        elif isinstance(values, PFMapFactoredBlock):
+            evecs_a, evecs_g = self.evecs
+            activations = values.activations
+            output_gradients = values.output_gradients
+            if self.layer.__class__.__name__ == "EmbeddingLayer":
+                projected_activations = torch.nn.functional.embedding(
+                    activations, evecs_a
+                )
+            else:
+                projected_activations = torch.mm(
+                    activations.reshape(-1, activations.size(-1)), evecs_a
+                ).reshape(*activations.shape[:-1], -1)
+            projected_gradients = torch.mm(
+                output_gradients.reshape(-1, output_gradients.size(-1)), evecs_g
+            ).reshape(*output_gradients.shape[:-1], -1)
+            if self.layer.transposed:
+                diag = self.diag.reshape(evecs_a.size(1), evecs_g.size(1)).t()
+            else:
+                diag = self.diag.reshape(evecs_g.size(1), evecs_a.size(1))
+            projected = torch.einsum(
+                "onsg,nsa,ga->onga", projected_gradients, projected_activations, diag
+            )
+            if self.layer.transposed:
+                projected = projected.transpose(-1, -2)
+                evecs_a, evecs_g = evecs_g, evecs_a
+            result = torch.einsum("...ab,ka,lb->...kl", projected, evecs_g, evecs_a)
+            return PFMapDenseBlock.from_tensor_homogeneous(result, layer=self.layer)
+
         else:
-            projected_activations = torch.mm(
-                activations.reshape(-1, activations.size(-1)), evecs_a
-            ).reshape(*activations.shape[:-1], -1)
-        projected_gradients = torch.mm(
-            output_gradients.reshape(-1, output_gradients.size(-1)), evecs_g
-        ).reshape(*output_gradients.shape[:-1], -1)
-        if self.layer.transposed:
-            diag = self.diag.reshape(evecs_a.size(1), evecs_g.size(1)).t()
-        else:
-            diag = self.diag.reshape(evecs_g.size(1), evecs_a.size(1))
-        projected = torch.einsum(
-            "onsg,nsa,ga->onga", projected_gradients, projected_activations, diag
-        )
-        if self.layer.transposed:
-            projected = projected.transpose(-1, -2)
-            evecs_a, evecs_g = evecs_g, evecs_a
-        result = torch.einsum("...ab,ka,lb->...kl", projected, evecs_g, evecs_a)
-        return PFMapDenseBlock.from_tensor_homogeneous(result, layer=self.layer)
+            raise NotImplementedError
 
     def vTMv(self, vector):
         evecs_a, evecs_g = self.evecs
@@ -632,9 +641,7 @@ class PBlockEKFAC(PBlock):
             projected = projected / (diag + regul)
         else:
             projected = torch.where(diag <= regul, 0, projected / diag)
-        result = torch.einsum(
-            "...ab,ka,lb->...kl", projected, evecs_g, evecs_a
-        )
+        result = torch.einsum("...ab,ka,lb->...kl", projected, evecs_g, evecs_a)
         return PFMapDenseBlock.from_tensor_homogeneous(result, layer=self.layer)
 
     def pow(self, power, regul=1e-8, impl="default"):
