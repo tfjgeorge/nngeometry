@@ -203,8 +203,9 @@ class PFMapFactoredBlock:
         n_groups = gradients.size(0)
         vocab_size = self.layer.weight.size[0]
         offsets = (
-            torch.arange(n_groups * n_examples, device=indices.device)
-            .reshape(n_groups, n_examples, 1)
+            torch.arange(n_groups * n_examples, device=indices.device).reshape(
+                n_groups, n_examples, 1
+            )
             * vocab_size
         )
         scatter_indices = (indices.unsqueeze(0) + offsets).reshape(-1)
@@ -276,10 +277,6 @@ class PFMapBlocks(PFMap, AdjointMixin):
     def size(self, dim=None):
         size = self.to_torch().size()
         return size if dim is None else size[dim]
-
-    def iter_by_layer(self):
-        for layer_id, layer in self.layer_collection.layers.items():
-            yield layer_id, layer, self.data[layer_id]
 
     def to_layer_block(self, layer_id):
         return self.data[layer_id]
@@ -449,11 +446,6 @@ class PFMapDense(PFMap, AdjointMixin):
             data=x * self.data,
         )
 
-    def iter_by_layer(self):
-        layer_collection = self.layer_collection
-        for layer_id, layer in layer_collection.layers.items():
-            yield layer_id, layer, self.to_layer_block(layer_id)
-
     def to_layer_block(self, layer_id):
         start = self.layer_collection.p_pos[layer_id]
         layer = self.layer_collection.layers[layer_id]
@@ -541,23 +533,6 @@ class PFMapFactored(PFMap, AdjointMixin):
 
     def to_layer_block(self, layer_id):
         return self.data[layer_id]
-
-    def iter_by_layer(self):
-        for layer_id, layer in self.layer_collection.layers.items():
-            yield layer_id, layer, self.to_layer_block(layer_id)
-
-    def to_flat_dict(self):
-        flat = {}
-        for layer_id, layer, _ in self.iter_by_layer():
-            dense_block = self.to_layer_block(layer_id)
-            flat[layer_id + ".weight"] = dense_block.weight.reshape(
-                -1, *layer.weight.size
-            )
-            if layer.has_bias():
-                flat[layer_id + ".bias"] = dense_block.bias.reshape(
-                    -1, *layer.bias.size
-                )
-        return flat
 
     def to_torch(self):
         if not self.data:
@@ -682,64 +657,6 @@ class PFMapFactored(PFMap, AdjointMixin):
     def __truediv__(self, scalar):
         return (1.0 / scalar) * self
 
-    def __add__(self, other):
-        if isinstance(other, PFMapFactored):
-            if self.size()[:2] != other.size()[:2]:
-                raise ValueError("Factored maps must have matching output dimensions")
-            if self.layer_collection is not other.layer_collection:
-                raise ValueError("Factored maps must share a layer collection")
-            blocks = {}
-            for layer_id, block in self.data.items():
-                other_block = other.data[layer_id]
-                if torch.equal(block.activations, other_block.activations):
-                    blocks[layer_id] = PFMapFactoredBlock(
-                        (
-                            block.activations,
-                            block.output_gradients + other_block.output_gradients,
-                        ),
-                        block.layer,
-                    )
-                else:
-                    blocks[layer_id] = PFMapDenseBlock.from_tensor(
-                        block.to_torch() + other_block.to_torch(), block.layer
-                    )
-            return PFMapBlocks(self.layer_collection, blocks)
-        if isinstance(other, PFMap):
-            return PFMapDense(
-                self.layer_collection,
-                generator=self.generator,
-                data=self.to_torch() + other.to_torch(),
-            )
-        return PFMapDense(
-            self.layer_collection,
-            generator=self.generator,
-            data=self.to_torch() + other.to_torch(),
-        )
-
-    def __radd__(self, other):
-        if isinstance(other, (int, float)) and other == 0:
-            return self
-        return self + other
-
-    def __sub__(self, other):
-        if isinstance(other, PFMapFactored):
-            if self.size()[:2] != other.size()[:2]:
-                raise ValueError("Factored maps must have matching output dimensions")
-            if self.layer_collection is not other.layer_collection:
-                raise ValueError("Factored maps must share a layer collection")
-            blocks = {
-                layer_id: PFMapDenseBlock.from_tensor(
-                    block.to_torch() - other.data[layer_id].to_torch(), block.layer
-                )
-                for layer_id, block in self.data.items()
-            }
-            return PFMapBlocks(self.layer_collection, blocks)
-        return PFMapDense(
-            self.layer_collection,
-            generator=self.generator,
-            data=self.to_torch() - other.to_torch(),
-        )
-
     def to(self, **kwargs):
         return PFMapFactored(
             self.layer_collection,
@@ -748,12 +665,14 @@ class PFMapFactored(PFMap, AdjointMixin):
                 layer_id: PFMapFactoredBlock(
                     (
                         (
-                            block.activations.to(device=kwargs["device"])
-                            if "device" in kwargs
-                            else block.activations
-                        )
-                        if block.layer.__class__.__name__ == "EmbeddingLayer"
-                        else block.activations.to(**kwargs),
+                            (
+                                block.activations.to(device=kwargs["device"])
+                                if "device" in kwargs
+                                else block.activations
+                            )
+                            if block.layer.__class__.__name__ == "EmbeddingLayer"
+                            else block.activations.to(**kwargs)
+                        ),
                         block.output_gradients.to(**kwargs),
                     ),
                     block.layer,
