@@ -1,5 +1,6 @@
 import pytest
 import torch
+import torch.nn as nn
 from tasks import (
     device,
     get_conv1d_task,
@@ -11,6 +12,8 @@ from tasks import (
 from utils import check_ratio
 
 from nngeometry.backend import TorchHooksJacobianBackend
+from nngeometry.backend.torch_hooks.grads import EmbeddingJacobianFactory
+from nngeometry.layercollection import EmbeddingLayer
 from nngeometry.object.map import (
     PFMapBlockDense,
     PFMapBlockFactored,
@@ -26,6 +29,27 @@ from nngeometry.object.vector import random_pvector
 def make_test_deterministic():
     torch.manual_seed(1234)
     yield
+
+
+def test_ekfac_embedding_kfe_diagonal_transposed():
+    mod = nn.Embedding(num_embeddings=3, embedding_dim=2)
+    layer = EmbeddingLayer(num_embeddings=3, embedding_dim=2)
+    x = torch.tensor([0, 2, 1])
+    gy = torch.tensor([[1.0, 2.0], [-1.0, 0.5], [0.25, -2.0]])
+    evecs_a = torch.linalg.qr(torch.randn(3, 3)).Q
+    evecs_g = torch.linalg.qr(torch.randn(2, 2)).Q
+    actual = torch.zeros(layer.numel())
+
+    EmbeddingJacobianFactory.kfe_diag(actual, mod, layer, x, gy, evecs_a, evecs_g)
+
+    x_onehot = torch.nn.functional.one_hot(x, num_classes=layer.num_embeddings).float()
+    per_example_grads = x_onehot.unsqueeze(2) * gy.unsqueeze(1)
+    projected_grads = torch.matmul(
+        torch.matmul(evecs_a.t(), per_example_grads), evecs_g
+    )
+    expected = (projected_grads**2).sum(dim=0).reshape(-1)
+
+    torch.testing.assert_close(actual, expected)
 
 
 def test_pspace_ekfac_vs_kfac():
