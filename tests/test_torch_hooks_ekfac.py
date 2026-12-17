@@ -116,6 +116,23 @@ def test_pspace_ekfac_vs_direct():
             assert isinstance(projected, torch.Tensor)
             round_trip = block.project_from_kfe(projected)
             torch.testing.assert_close(round_trip.to_torch(), vector_block.to_torch())
+            layer = block.layer
+            row_size = layer.weight.numel() // layer.weight.size[0]
+            homogeneous_shape = (
+                2,
+                3,
+                layer.weight.size[0],
+                row_size + int(layer.has_bias()),
+            )
+            map_block = PFMapBlockDense.from_tensor_homogeneous(
+                torch.randn(*homogeneous_shape, dtype=torch.double, device=device),
+                layer=layer,
+            )
+            projected_map = block.project_to_kfe_pfmapblockdense(map_block)
+            round_trip_map = block.project_from_kfe_pfmapblockdense(projected_map)
+            torch.testing.assert_close(
+                round_trip_map.to_torch(), map_block.to_torch()
+            )
 
         # the second time we will have called update_diag
         for i in range(2):

@@ -558,6 +558,22 @@ class PBlockEKFAC(PBlock):
         result = torch.mm(torch.mm(evecs_g, vector), evecs_a.t())
         return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
 
+    def project_to_kfe_pfmapblockdense(self, values: PFMapBlockDense):
+        evecs_a, evecs_g = self.evecs
+        if self.layer.transposed:
+            evecs_a, evecs_g = evecs_g, evecs_a
+        values_homogeneous = values.to_torch_homogeneous()
+        return torch.einsum(
+            "...kl,ka,lb->...ab", values_homogeneous, evecs_g, evecs_a
+        )
+
+    def project_from_kfe_pfmapblockdense(self, values):
+        evecs_a, evecs_g = self.evecs
+        if self.layer.transposed:
+            evecs_a, evecs_g = evecs_g, evecs_a
+        result = torch.einsum("...ab,ka,lb->...kl", values, evecs_g, evecs_a)
+        return PFMapBlockDense.from_tensor_homogeneous(result, layer=self.layer)
+
     def mv(self, vector):
         projected = self.project_to_kfe(vector)
         diag = self.diag.reshape(projected.size())
@@ -570,18 +586,9 @@ class PBlockEKFAC(PBlock):
         ):
             values = values._dense_block()
         if isinstance(values, PFMapBlockDense):
-            evecs_a, evecs_g = self.evecs
-            if self.layer.transposed:
-                evecs_a, evecs_g = evecs_g, evecs_a
-            values_homogeneous = values.to_torch_homogeneous()
-            projected = torch.einsum(
-                "ijkl,ka,lb->ijab", values_homogeneous, evecs_g, evecs_a
-            )
+            projected = self.project_to_kfe_pfmapblockdense(values)
             projected = projected * self.diag.reshape(projected.shape[-2:])
-            result = torch.einsum("ijkl,ak,bl->ijab", projected, evecs_g, evecs_a)
-            return PFMapBlockDense.from_tensor_homogeneous(
-                result, layer=self.layer
-            )
+            return self.project_from_kfe_pfmapblockdense(projected)
 
         elif isinstance(values, PFMapBlockFactored):
             evecs_a, evecs_g = self.evecs
@@ -627,20 +634,13 @@ class PBlockEKFAC(PBlock):
     def solvePFMap(self, values, regul=1e-8, solve="default"):
         if solve not in ("default", "lstsq"):
             raise NotImplementedError
-        evecs_a, evecs_g = self.evecs
-        if self.layer.transposed:
-            evecs_a, evecs_g = evecs_g, evecs_a
-        values_homogeneous = values.to_torch_homogeneous()
-        projected = torch.einsum(
-            "...kl,ka,lb->...ab", values_homogeneous, evecs_g, evecs_a
-        )
+        projected = self.project_to_kfe_pfmapblockdense(values)
         diag = self.diag.reshape(*([1] * (projected.ndim - 2)), *projected.shape[-2:])
         if solve == "default":
             projected = projected / (diag + regul)
         else:
             projected = torch.where(diag <= regul, 0, projected / diag)
-        result = torch.einsum("...ab,ka,lb->...kl", projected, evecs_g, evecs_a)
-        return PFMapBlockDense.from_tensor_homogeneous(result, layer=self.layer)
+        return self.project_from_kfe_pfmapblockdense(projected)
 
     def pow(self, power, regul=1e-8, impl="default"):
         if impl == "default":
@@ -654,16 +654,11 @@ class PBlockEKFAC(PBlock):
     def mapTMmap(self, values, reduction="sum"):
         if isinstance(values, PFMapBlockFactored):
             return super().mapTMmap(values, reduction=reduction)
-        evecs_a, evecs_g = self.evecs
-        if self.layer.transposed:
-            evecs_a, evecs_g = evecs_g, evecs_a
-        values_homogeneous = values.to_torch_homogeneous()
-        projected = torch.einsum(
-            "...kl,ka,lb->...ab", values_homogeneous, evecs_g, evecs_a
-        )
+        projected = self.project_to_kfe_pfmapblockdense(values)
+        leading_shape = projected.shape[:-2]
         projected = projected.reshape(-1, self.diag.numel()).square()
         quadratic = torch.mv(projected, self.diag.reshape(-1)).reshape(
-            *values_homogeneous.shape[:-2]
+            *leading_shape
         )
         if reduction == "sum":
             return quadratic.sum(dim=0)
