@@ -188,6 +188,10 @@ class PFMapBlockFactored:
     and match the flattened spatial dimensions of output gradients. Embeddings
     retain integer token indices rather than one-hot activations; their parameter
     matrix is transposed relative to the other supported layer types.
+
+    ``_raw`` distinguishes backend-stored ``(x, gy)`` from blocks that already
+    contain expanded activations and output gradients; transformations can
+    produce the latter representation.
     """
 
     def __init__(self, data, layer, mod=None, raw=False):
