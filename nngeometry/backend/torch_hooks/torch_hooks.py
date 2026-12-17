@@ -427,7 +427,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
 
         self._handles += self._add_hooks(
             self._hook_savex,
-            self._hook_compute_factored_grad,
+            self._hook_store_raw_factored_grad,
             layerid_to_mod,
             layer_collection,
         )
@@ -929,7 +929,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
             gy,
         )
 
-    def _hook_compute_factored_grad(self, mod, gy, layer_id, layer_collection):
+    def _hook_store_raw_factored_grad(self, mod, gy, layer_id, layer_collection):
         x = self._buffer["xs"][mod]
         batch_size = x.size(0)
         if self._buffer["i_output"] == 0:
