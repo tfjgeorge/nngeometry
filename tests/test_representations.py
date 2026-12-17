@@ -11,6 +11,7 @@ from tasks import (
 from utils import check_tensors
 
 from nngeometry.backend import TorchHooksJacobianBackend
+from nngeometry.layercollection import LayerCollection, LinearLayer
 from nngeometry.object import (
     PBlockDense,
     PBlockEKFAC,
@@ -25,8 +26,8 @@ from nngeometry.object import (
     PMatKFAC,
     PMatQuasiDiag,
 )
-from nngeometry.object.map import random_pfmap
-from nngeometry.object.vector import random_pvector
+from nngeometry.object.map import PFMapBlockFactored, random_pfmap
+from nngeometry.object.vector import PVectorBlock, random_pvector
 
 nonlinear_tasks = [get_conv_gn_task, get_fullyconnect_task, get_conv_task]
 
@@ -280,6 +281,51 @@ def test_blockdiag_dense_operations():
     )
     restored = pickle.loads(pickle.dumps(blockdiag))
     torch.testing.assert_close(restored.to_torch(), blockdiag.to_torch())
+
+
+def test_blockdiag_dense_with_factored_map():
+    layer = LinearLayer(in_features=2, out_features=2)
+    layers = LayerCollection()
+    layers.add_layer("linear", layer)
+
+    factor = torch.randn(6, 6, dtype=torch.float64)
+    matrix = factor @ factor.T + torch.eye(6, dtype=factor.dtype)
+    blockdiag = PMatBlockDiag(
+        layer_collection=layers,
+        generator=None,
+        data={"linear": PBlockDense(matrix, layer=layer)},
+    )
+
+    factored_block = PFMapBlockFactored(
+        (
+            torch.randn(3, 1, 3, dtype=matrix.dtype),
+            torch.randn(2, 3, 1, 2, dtype=matrix.dtype),
+        ),
+        layer=layer,
+    )
+    pfmap = PFMapBlocks(
+        layer_collection=layers,
+        data={"linear": factored_block},
+    )
+    jacobian = pfmap.to_torch()
+
+    regul = 1e-3
+    regularized = matrix + regul * torch.eye(6, dtype=matrix.dtype)
+    expected_solve = torch.linalg.solve(
+        regularized, jacobian.reshape(-1, 6).T
+    ).T.reshape_as(jacobian)
+    torch.testing.assert_close(
+        blockdiag.solvePFMap(pfmap, regul=regul).to_torch(),
+        expected_solve,
+    )
+
+    expected_quadratic = torch.einsum(
+        "...i,ij,...j->...", jacobian, matrix, jacobian
+    )
+    torch.testing.assert_close(
+        blockdiag.mapTMmap(pfmap, reduction="sum"),
+        expected_quadratic.sum(dim=0),
+    )
 
 
 def test_pfmap():
