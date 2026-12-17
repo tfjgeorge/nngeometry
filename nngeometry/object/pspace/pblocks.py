@@ -313,6 +313,51 @@ class PBlockKFAC(PBlock):
         result = torch.mm(torch.mm(g, values), a)
         return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
 
+    def mmap(self, values):
+        if isinstance(values, PFMapFactoredBlock):
+            activations = values.activations
+            if self.layer.transposed:
+                activation_factor = self.a.t()
+                gradient_factor = self.g
+            else:
+                activation_factor = self.a
+                gradient_factor = self.g.t()
+            if self.layer.__class__.__name__ == "EmbeddingLayer":
+                activations = torch.nn.functional.one_hot(
+                    activations, num_classes=self.layer.weight.size[0]
+                ).to(dtype=self.a.dtype)
+            transformed_activations = torch.mm(
+                activations.reshape(-1, activations.size(-1)), activation_factor
+            ).reshape(*activations.shape[:-1], -1)
+            output_gradients = torch.mm(
+                values.output_gradients.reshape(
+                    -1, values.output_gradients.size(-1)
+                ),
+                gradient_factor,
+            ).reshape(*values.output_gradients.shape[:-1], -1)
+            if self.layer.__class__.__name__ == "EmbeddingLayer":
+                dense = torch.einsum(
+                    "onsc,nsv->onvc", output_gradients, transformed_activations
+                )
+                return PFMapDenseBlock.from_tensor(
+                    dense.reshape(*dense.shape[:2], -1), layer=self.layer
+                )
+            return PFMapFactoredBlock(
+                (transformed_activations, output_gradients), layer=self.layer
+            )
+
+        values_homogeneous = values.to_torch_homogeneous()
+        row_factor, column_factor = (
+            (self.a, self.g) if self.layer.transposed else (self.g, self.a)
+        )
+        result = torch.einsum(
+            "...kl,ck,la->...ca",
+            values_homogeneous,
+            row_factor,
+            column_factor,
+        )
+        return PFMapDenseBlock.from_tensor_homogeneous(result, layer=self.layer)
+
     def solvePVec(self, vector, regul=1e-8, solve="default", use_pi=True):
         if solve not in ("default", "solve"):
             raise NotImplementedError
