@@ -148,6 +148,15 @@ def test_factored_jacobian_products(get_task):
     )
 
 
+def test_factored_jacobian_falls_back_to_dense_for_unsupported_layer():
+    loader, layer_collection, _, model, function = get_conv_gn_task()
+    dense = Jacobian(model, loader, function, PFMapDense, layer_collection)
+    mixed = Jacobian(model, loader, function, PFMapBlocks, layer_collection)
+
+    torch.testing.assert_close(mixed.to_torch(), dense.to_torch())
+    assert any(isinstance(block, PFMapBlockDense) for block in mixed.data.values())
+
+
 def test_mixed_pfmap_block_representations():
     loader, layer_collection, _, model, function = get_fullyconnect_task()
     dense = Jacobian(model, loader, function, PFMapDense, layer_collection)

@@ -423,14 +423,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
                 "PFMapBlocks does not support centered Jacobians"
             )
 
-        supported = {"Linear", "Conv1d", "Conv2d", "Embedding"}
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
-        for layer_id, mod in layerid_to_mod.items():
-            if mod.__class__.__name__ not in supported:
-                raise NotImplementedError(
-                    "PFMapBlocks supports only Linear, Conv1d, Conv2d, and "
-                    f"Embedding layers; layer {layer_id!r} is {mod.__class__.__name__}"
-                )
 
         self._handles += self._add_hooks(
             self._hook_savex,
@@ -941,6 +934,29 @@ class TorchHooksJacobianBackend(AbstractBackend):
         factory = FactoryMap[layer.__class__]
         x = self._buffer["xs"][mod]
         batch_size = x.size(0)
+        if not hasattr(factory, "activations") or not hasattr(
+            factory, "output_derivatives"
+        ):
+            if layer_id not in self._buffer["blocks"]:
+                self._buffer["blocks"][layer_id] = torch.zeros(
+                    self._buffer["n_output"],
+                    self._buffer["n_examples"],
+                    layer.numel(),
+                    dtype=gy.dtype,
+                    device=gy.device,
+                )
+            start = self._buffer["start"]
+            factory.flat_grad(
+                self._buffer["blocks"][layer_id][
+                    self._buffer["i_output"], start : start + batch_size
+                ],
+                mod,
+                layer,
+                x,
+                gy,
+            )
+            return
+
         output_gradients = factory.output_derivatives(mod, layer, gy)
         if self._buffer["i_output"] == 0:
             activations = factory.activations(mod, layer, x)

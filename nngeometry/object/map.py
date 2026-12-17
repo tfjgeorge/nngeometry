@@ -356,7 +356,11 @@ class PFMapBlocks(PFMap, AdjointMixin):
                 raise ValueError("One of generator or data must be provided")
             factors = generator.get_jacobian_factored(examples, layer_collection)
             data = {
-                layer_id: PFMapBlockFactored(factors[layer_id], layer)
+                layer_id: (
+                    PFMapBlockDense.from_tensor(factors[layer_id], layer)
+                    if isinstance(factors[layer_id], torch.Tensor)
+                    else PFMapBlockFactored(factors[layer_id], layer)
+                )
                 for layer_id, layer in layer_collection.layers.items()
             }
         else:
