@@ -211,6 +211,43 @@ def test_factored_jacobian_falls_back_to_dense_for_unsupported_layer():
     assert any(isinstance(block, PFMapBlockDense) for block in mixed.data.values())
 
 
+def test_factored_jvp_vjp_with_unsupported_layer():
+    from nngeometry.backend import TorchHooksJacobianBackend
+
+    loader, layer_collection, _, model, function = get_conv_gn_task()
+    dense = Jacobian(model, loader, function, PFMapDense, layer_collection)
+    generator = TorchHooksJacobianBackend(model, function=function)
+    factors = generator.get_jacobian_factored(loader, layer_collection)
+    module_map = layer_collection.get_layerid_module_map(model)
+    mixed = PFMapBlocks(
+        layer_collection,
+        data={
+            layer_id: PFMapBlockFactored(
+                factors[layer_id],
+                layer,
+                mod=module_map[layer_id],
+                raw=True,
+            )
+            for layer_id, layer in layer_collection.layers.items()
+        },
+    )
+
+    assert any(block._supports_factored_operations for block in mixed.data.values())
+    assert any(not block._supports_factored_operations for block in mixed.data.values())
+    torch.testing.assert_close(mixed.to_torch(), dense.to_torch())
+
+    parameter_vector = random_pvector(layer_collection, dtype=dense.to_torch().dtype)
+    function_vector = FVector(
+        torch.randn(mixed.size(0), mixed.size(1), dtype=dense.to_torch().dtype)
+    )
+    torch.testing.assert_close(
+        mixed.jvp(parameter_vector).to_torch(), dense.jvp(parameter_vector).to_torch()
+    )
+    torch.testing.assert_close(
+        mixed.vjp(function_vector).to_torch(), dense.vjp(function_vector).to_torch()
+    )
+
+
 def test_mixed_pfmap_block_representations():
     loader, layer_collection, _, model, function = get_fullyconnect_task()
     dense = Jacobian(model, loader, function, PFMapDense, layer_collection)
