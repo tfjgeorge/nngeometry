@@ -930,72 +930,40 @@ class TorchHooksJacobianBackend(AbstractBackend):
         )
 
     def _hook_compute_factored_grad(self, mod, gy, layer_id, layer_collection):
-        layer = layer_collection[layer_id]
-        factory = FactoryMap[layer.__class__]
         x = self._buffer["xs"][mod]
         batch_size = x.size(0)
-        if not hasattr(factory, "activations") or not hasattr(
-            factory, "output_derivatives"
-        ):
-            if layer_id not in self._buffer["blocks"]:
-                self._buffer["blocks"][layer_id] = torch.zeros(
-                    self._buffer["n_output"],
-                    self._buffer["n_examples"],
-                    layer.numel(),
-                    dtype=gy.dtype,
-                    device=gy.device,
-                )
-            start = self._buffer["start"]
-            factory.flat_grad(
-                self._buffer["blocks"][layer_id][
-                    self._buffer["i_output"], start : start + batch_size
-                ],
-                mod,
-                layer,
-                x,
-                gy,
-            )
-            return
-
-        output_gradients = factory.output_derivatives(mod, layer, gy)
         if self._buffer["i_output"] == 0:
-            activations = factory.activations(mod, layer, x)
-            if activations.size(1) != output_gradients.size(1):
-                raise RuntimeError(
-                    "Misaligned activations and output gradients for "
-                    f"layer {layer_id!r}"
-                )
             if layer_id not in self._buffer["blocks"]:
                 self._buffer["blocks"][layer_id] = (
                     torch.empty(
                         self._buffer["n_examples"],
-                        *activations.shape[1:],
-                        dtype=activations.dtype,
-                        device=activations.device,
+                        *x.shape[1:],
+                        dtype=x.dtype,
+                        device=x.device,
                     ),
                     torch.empty(
                         self._buffer["n_output"],
                         self._buffer["n_examples"],
-                        *output_gradients.shape[1:],
-                        dtype=output_gradients.dtype,
-                        device=output_gradients.device,
+                        *gy.shape[1:],
+                        dtype=gy.dtype,
+                        device=gy.device,
                     ),
                 )
             self._buffer["blocks"][layer_id][0][
                 self._buffer["start"] : self._buffer["start"] + batch_size
-            ].copy_(activations)
+            ].copy_(x)
         elif layer_id not in self._buffer["blocks"]:
             raise RuntimeError(f"Missing first output gradient for layer {layer_id!r}")
 
         gradients = self._buffer["blocks"][layer_id][1]
-        if output_gradients.shape[1:] != gradients.shape[2:]:
+        if gy.shape[1:] != gradients.shape[2:]:
             raise RuntimeError(
                 f"Output-gradient shape changed for layer {layer_id!r}"
             )
         gradients[
             self._buffer["i_output"],
             self._buffer["start"] : self._buffer["start"] + batch_size,
-        ].copy_(output_gradients)
+        ].copy_(gy)
 
     def _hook_compute_diag(self, mod, gy, layer_id, layer_collection):
         x = self._buffer["xs"][mod]

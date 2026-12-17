@@ -148,6 +148,40 @@ def test_factored_jacobian_products(get_task):
     )
 
 
+@pytest.mark.parametrize("get_task", [get_conv_task, get_embedding_task])
+def test_factored_backend_stores_raw_inputs(get_task):
+    loader, layer_collection, _, model, function = get_task()
+    factored = Jacobian(model, loader, function, PFMapBlocks, layer_collection)
+
+    for block in factored.data.values():
+        if not isinstance(block, PFMapBlockFactored):
+            continue
+        assert block._raw
+        assert block.x.shape[0] == len(loader.dataset)
+        assert block.gy.shape[:2] == (factored.size(0), factored.size(1))
+        assert block.activations.shape[1] == block.output_gradients.shape[2]
+
+
+def test_factored_ekfac_mmap_does_not_materialize_input_map(monkeypatch):
+    loader, layer_collection, _, model, function = get_fullyconnect_task()
+    from nngeometry.backend import TorchHooksJacobianBackend
+    from nngeometry.object.pspace import PMatEKFAC
+
+    generator = TorchHooksJacobianBackend(model, function=function)
+    matrix = PMatEKFAC(
+        layer_collection=layer_collection, generator=generator, examples=loader
+    )
+    matrix.update_diag(loader)
+    factored = Jacobian(model, loader, function, PFMapBlocks, layer_collection)
+
+    def fail_dense_conversion(*args, **kwargs):
+        raise AssertionError("factored EKFAC map multiplication converted a block")
+
+    monkeypatch.setattr(PFMapBlockFactored, "to_torch", fail_dense_conversion)
+    result = matrix.mmap(factored)
+    assert all(isinstance(block, PFMapBlockDense) for block in result.data.values())
+
+
 def test_factored_jacobian_falls_back_to_dense_for_unsupported_layer():
     loader, layer_collection, _, model, function = get_conv_gn_task()
     dense = Jacobian(model, loader, function, PFMapDense, layer_collection)

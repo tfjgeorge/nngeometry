@@ -179,22 +179,86 @@ class PFMapBlockDense:
 class PFMapBlockFactored:
     """Layer Jacobian block stored as aligned activations and output gradients.
 
-    ``activations`` has shape ``(examples, locations, input_features)`` and
-    ``output_gradients`` has shape ``(outputs, examples, locations,
-    output_features)``. Biased layers append a homogeneous column of ones to
-    activations. Convolution locations use the row-major order of ``unfold``
+    Backend-created blocks retain raw module inputs ``x`` and output gradients
+    ``gy``. Layer factories expand these to aligned activations of shape
+    ``(examples, locations, input_features)`` and output gradients of shape
+    ``(outputs, examples, locations, output_features)`` only when an operation
+    needs the factored layout. Biased layers append a homogeneous column of ones
+    during expansion. Convolution locations use the row-major order of ``unfold``
     and match the flattened spatial dimensions of output gradients. Embeddings
-    store integer token indices rather than one-hot activations; their parameter
+    retain integer token indices rather than one-hot activations; their parameter
     matrix is transposed relative to the other supported layer types.
     """
 
-    def __init__(self, data, layer):
+    def __init__(self, data, layer, mod=None, raw=False):
         if not isinstance(layer, AbstractLayer):
             raise TypeError("layer must be an AbstractLayer instance")
         if len(data) != 2:
             raise ValueError("Factored layer map requires activations and gradients")
         self.layer = layer
-        self.activations, self.output_gradients = data
+        self.mod = mod
+        self._raw = raw
+        if raw:
+            self.x, self.gy = data
+        else:
+            self._activations, self._output_gradients = data
+
+    @property
+    def _factory(self):
+        from nngeometry.backend.torch_hooks.grads import FactoryMap
+
+        return FactoryMap[self.layer.__class__]
+
+    @property
+    def _supports_factored_operations(self):
+        return not self._raw or (
+            self.mod is not None
+            and hasattr(self._factory, "activations")
+            and hasattr(self._factory, "output_derivatives")
+        )
+
+    @property
+    def activations(self):
+        if self._raw:
+            if not self._supports_factored_operations:
+                raise NotImplementedError(
+                    "This layer does not support factored operations"
+                )
+            return self._factory.activations(self.mod, self.layer, self.x)
+        return self._activations
+
+    @property
+    def output_gradients(self):
+        if self._raw:
+            if not self._supports_factored_operations:
+                raise NotImplementedError(
+                    "This layer does not support factored operations"
+                )
+            return torch.stack(
+                [
+                    self._factory.output_derivatives(self.mod, self.layer, gradients)
+                    for gradients in self.gy
+                ]
+            )
+        return self._output_gradients
+
+    def _dense_block(self):
+        if not self._raw:
+            return PFMapBlockDense(self.to_tuple(), layer=self.layer)
+        if self.mod is None:
+            raise RuntimeError(
+                "The module is required to materialize raw Jacobian data"
+            )
+        from nngeometry.backend.torch_hooks.grads import FactoryMap
+
+        batch_size = self.x.size(0)
+        dense = self.gy.new_zeros((self.gy.size(0), batch_size, self.layer.numel()))
+        factory = FactoryMap[self.layer.__class__]
+        for output_index in range(self.gy.size(0)):
+            factory.flat_grad(
+                dense[output_index], self.mod, self.layer, self.x, self.gy[output_index]
+            )
+        return PFMapBlockDense.from_tensor(dense, layer=self.layer)
 
     @classmethod
     def from_dense(cls, data, layer):
@@ -236,43 +300,31 @@ class PFMapBlockFactored:
         ).reshape(outputs, examples, -1, n_rows)
         return cls((activations, gradients), layer=layer)
 
-    def contract(self, gradients, indices=None):
-        """Contract output gradients with activations into parameter gradients."""
-        if self.layer.__class__.__name__ != "EmbeddingLayer":
-            return torch.einsum("...sc,nsa->...nca", gradients, self.activations)
-
-        indices = self.activations if indices is None else indices
-        if indices.ndim == 3:
-            return torch.einsum("...nsc,nsv->...nvc", gradients, indices)
-        single_example = indices.ndim == 1
-        if single_example:
-            indices = indices.unsqueeze(0)
-            gradients = gradients.unsqueeze(-3)
-
-        n_examples, locations = indices.shape
-        output_features = gradients.size(-1)
-        groups = gradients.shape[:-3]
-        gradients = gradients.reshape(-1, n_examples, locations, output_features)
-        n_groups = gradients.size(0)
-        vocab_size = self.layer.weight.size[0]
-        offsets = (
-            torch.arange(n_groups * n_examples, device=indices.device).reshape(
-                n_groups, n_examples, 1
-            )
-            * vocab_size
-        )
-        scatter_indices = (indices.unsqueeze(0) + offsets).reshape(-1)
-        result = gradients.new_zeros(
-            (n_groups * n_examples * vocab_size, output_features)
-        )
-        result.index_add_(0, scatter_indices, gradients.reshape(-1, output_features))
-        result = result.reshape(*groups, n_examples, vocab_size, output_features)
-        return result.squeeze(-3) if single_example else result
-
     @property
     def weight(self):
+        if self._raw and not self._supports_factored_operations:
+            return self._dense_block().weight
         if self.layer.__class__.__name__ == "EmbeddingLayer":
-            grad = self.contract(self.output_gradients)
+            if self._raw:
+                from nngeometry.backend.torch_hooks.grads import FactoryMap
+
+                grad = self.gy.new_zeros(
+                    (*self.gy.shape[:2], self.layer.numel())
+                )
+                factory = FactoryMap[self.layer.__class__]
+                for output_index in range(self.gy.size(0)):
+                    factory.flat_grad(
+                        grad[output_index],
+                        self.mod,
+                        self.layer,
+                        self.x,
+                        self.gy[output_index],
+                    )
+                grad = grad.reshape(*grad.shape[:2], *self.layer.weight.size)
+            else:
+                grad = torch.einsum(
+                    "onsc,nsv->onvc", self.output_gradients, self.activations
+                )
         else:
             activations = (
                 self.activations[..., :-1]
@@ -286,12 +338,16 @@ class PFMapBlockFactored:
     def bias(self):
         if not self.layer.has_bias():
             return None
+        if self._raw and not self._supports_factored_operations:
+            return self._dense_block().bias
         grad = torch.einsum(
             "onsc,ns->onc", self.output_gradients, self.activations[..., -1]
         )
         return grad.reshape(*grad.shape[:2], *self.layer.bias.size)
 
     def to_torch(self):
+        if self._raw and not self._supports_factored_operations:
+            return self._dense_block().to_torch()
         weight = self.weight
         weight = weight.reshape(*weight.shape[:2], -1)
         if not self.layer.has_bias():
@@ -301,10 +357,14 @@ class PFMapBlockFactored:
         return torch.cat([weight, bias], dim=-1)
 
     def to_tuple(self):
+        if self._raw and not self._supports_factored_operations:
+            return self._dense_block().to_tuple()
         return (self.weight, self.bias) if self.layer.has_bias() else (self.weight,)
 
     def jvp(self, vector_block):
         """Apply this factored Jacobian block to a parameter-vector block."""
+        if self._raw and not self._supports_factored_operations:
+            return self._dense_block().jvp(vector_block)
         if self.layer.__class__.__name__ == "EmbeddingLayer":
             if self.activations.ndim == 3:
                 projected = torch.einsum(
@@ -323,11 +383,22 @@ class PFMapBlockFactored:
 
     def vjp(self, vector):
         """Apply the transpose of this factored Jacobian block."""
+        if self._raw and not self._supports_factored_operations:
+            return self._dense_block().vjp(vector)
         weighted = torch.einsum(
             "on,onsc->nsc", vector.to_torch(), self.output_gradients
         )
         if self.layer.__class__.__name__ == "EmbeddingLayer":
-            grad = self.contract(weighted)
+            if self._raw:
+                from nngeometry.backend.torch_hooks.grads import FactoryMap
+
+                grad = weighted.new_zeros((self.x.size(0), self.layer.numel()))
+                FactoryMap[self.layer.__class__].flat_grad(
+                    grad, self.mod, self.layer, self.x, weighted
+                )
+                grad = grad.reshape(self.x.size(0), *self.layer.weight.size)
+            else:
+                grad = torch.einsum("nsc,nsv->nvc", weighted, self.activations)
             values = (grad.sum(dim=0).reshape(*self.layer.weight.size),)
         else:
             grad = torch.einsum("nsc,nsa->ca", weighted, self.activations)
@@ -355,11 +426,18 @@ class PFMapBlocks(PFMap, AdjointMixin):
             if generator is None:
                 raise ValueError("One of generator or data must be provided")
             factors = generator.get_jacobian_factored(examples, layer_collection)
+            module_map = (
+                layer_collection.get_layerid_module_map(generator.model)
+                if hasattr(generator, "model")
+                else {}
+            )
             data = {
                 layer_id: (
                     PFMapBlockDense.from_tensor(factors[layer_id], layer)
                     if isinstance(factors[layer_id], torch.Tensor)
-                    else PFMapBlockFactored(factors[layer_id], layer)
+                    else self._make_factored_block(
+                        factors[layer_id], layer, module_map.get(layer_id)
+                    )
                 )
                 for layer_id, layer in layer_collection.layers.items()
             }
@@ -382,9 +460,22 @@ class PFMapBlocks(PFMap, AdjointMixin):
         self.data = data
         if data:
             first = next(iter(data.values()))
-            self._output_size, self._example_size = first.to_torch().shape[:2]
+            if isinstance(first, PFMapBlockFactored) and first._raw:
+                self._output_size, self._example_size = (
+                    first.gy.size(0),
+                    first.x.size(0),
+                )
+            else:
+                self._output_size, self._example_size = first.to_torch().shape[:2]
         else:
             self._output_size = self._example_size = 0
+
+    @staticmethod
+    def _make_factored_block(factors, layer, mod):
+        block = PFMapBlockFactored(factors, layer, mod=mod, raw=mod is not None)
+        if block._raw and not block._supports_factored_operations:
+            return block._dense_block()
+        return block
 
     def size(self, dim=None):
         shape = torch.Size(
@@ -467,8 +558,15 @@ class PFMapBlocks(PFMap, AdjointMixin):
             data={
                 layer_id: (
                     PFMapBlockFactored(
-                        (block.activations, scalar * block.output_gradients),
+                        (
+                            block.x,
+                            scalar * block.gy,
+                        )
+                        if block._raw
+                        else (block.activations, scalar * block.output_gradients),
                         block.layer,
+                        mod=block.mod,
+                        raw=block._raw,
                     )
                     if isinstance(block, PFMapBlockFactored)
                     else PFMapBlockDense(
@@ -493,16 +591,30 @@ class PFMapBlocks(PFMap, AdjointMixin):
                 layer_id: (
                     PFMapBlockFactored(
                         (
-                            (
-                                block.activations.to(device=kwargs["device"])
-                                if "device" in kwargs
-                                else block.activations
+                            block.x.to(device=kwargs["device"])
+                            if block._raw and block.x.dtype
+                            in (torch.int32, torch.int64)
+                            and "device" in kwargs
+                            else (
+                                block.x
+                                if block._raw
+                                and block.x.dtype in (torch.int32, torch.int64)
+                                else block.x.to(**kwargs)
                             )
-                            if block.layer.__class__.__name__ == "EmbeddingLayer"
-                            else block.activations.to(**kwargs),
-                            block.output_gradients.to(**kwargs),
+                            if block._raw
+                            else (
+                                block.activations.to(device=kwargs["device"])
+                                if block.layer.__class__.__name__ == "EmbeddingLayer"
+                                and "device" in kwargs
+                                else block.activations.to(**kwargs)
+                            ),
+                            block.gy.to(**kwargs)
+                            if block._raw
+                            else block.output_gradients.to(**kwargs),
                         ),
                         block.layer,
+                        mod=block.mod,
+                        raw=block._raw,
                     )
                     if isinstance(block, PFMapBlockFactored)
                     else PFMapBlockDense(

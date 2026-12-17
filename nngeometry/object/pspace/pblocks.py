@@ -89,6 +89,11 @@ class PBlock(ABC):
         return PFMapBlockDense(result, layer=self.layer)
 
     def mapTMmap(self, values, reduction="sum"):
+        if (
+            isinstance(values, PFMapBlockFactored)
+            and not values._supports_factored_operations
+        ):
+            values = values._dense_block()
         if isinstance(values, PFMapBlockFactored):
             outputs, examples = values.output_gradients.shape[:2]
             quadratic = []
@@ -96,11 +101,30 @@ class PBlock(ABC):
                 per_example = []
                 for example_index in range(examples):
                     if values.layer.__class__.__name__ == "EmbeddingLayer":
-                        grad = values.contract(
-                            values.output_gradients[output_index, example_index],
-                            indices=values.activations[example_index],
-                        )
-                        components = (grad.reshape(*self.layer.weight.size),)
+                        if values._raw:
+                            grad = values.gy.new_zeros(
+                                (1, self.layer.numel())
+                            )
+                            from nngeometry.backend.torch_hooks.grads import FactoryMap
+
+                            FactoryMap[self.layer.__class__].flat_grad(
+                                grad,
+                                values.mod,
+                                self.layer,
+                                values.x[example_index : example_index + 1],
+                                values.gy[
+                                    output_index,
+                                    example_index : example_index + 1,
+                                ],
+                            )
+                            grad = grad.reshape(*self.layer.weight.size)
+                        else:
+                            grad = torch.einsum(
+                                "sc,sv->vc",
+                                values.output_gradients[output_index, example_index],
+                                values.activations[example_index],
+                            )
+                        components = (grad,)
                     else:
                         grad = torch.einsum(
                             "sc,sa->ca",
@@ -312,6 +336,11 @@ class PBlockKFAC(PBlock):
         return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
 
     def mmap(self, values):
+        if (
+            isinstance(values, PFMapBlockFactored)
+            and not values._supports_factored_operations
+        ):
+            values = values._dense_block()
         if isinstance(values, PFMapBlockFactored):
             activations = values.activations
             if self.layer.transposed:
@@ -554,6 +583,11 @@ class PBlockEKFAC(PBlock):
         return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
 
     def mmap(self, values):
+        if (
+            isinstance(values, PFMapBlockFactored)
+            and not values._supports_factored_operations
+        ):
+            values = values._dense_block()
         if isinstance(values, PFMapBlockDense):
             evecs_a, evecs_g = self.evecs
             if self.layer.transposed:
