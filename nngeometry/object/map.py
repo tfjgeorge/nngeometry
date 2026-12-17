@@ -220,37 +220,6 @@ class PFMapFactoredBlock:
     def to_tuple(self):
         return (self.weight, self.bias) if self.layer.has_bias() else (self.weight,)
 
-    def mv_map(self, pblock):
-        outputs, examples = self.output_gradients.shape[:2]
-        if self.layer.__class__.__name__ == "EmbeddingLayer":
-            dense_block = self.to_torch().reshape(outputs * examples, -1)
-            transformed = []
-            for output_index in range(outputs):
-                rows = []
-                for example_index in range(examples):
-                    vector = PVectorBlock(
-                        (
-                            dense_block[
-                                output_index * examples + example_index
-                            ].reshape(*self.layer.weight.size),
-                        ),
-                        self.layer,
-                    )
-                    rows.append(pblock.mv(vector).to_torch())
-                transformed.append(torch.stack(rows))
-            return PFMapDenseBlock.from_tensor(torch.stack(transformed), self.layer)
-
-        # Multiplication by a parameter block generally destroys the separable
-        # activation-gradient form; materialize only this layer's block.
-        dense_block = self.to_torch().reshape(outputs * examples, -1)
-        transformed = torch.stack(
-            [
-                pblock.mv(PVectorBlock.from_tensor(row, self.layer)).to_torch()
-                for row in dense_block
-            ]
-        ).reshape(outputs, examples, -1)
-        return PFMapDenseBlock.from_tensor(transformed, self.layer)
-
 
 class PFMapBlocks(PFMap, AdjointMixin):
     """A per-layer collection of dense or factored PFMap blocks."""
