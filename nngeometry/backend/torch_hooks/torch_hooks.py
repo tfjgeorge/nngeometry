@@ -416,6 +416,54 @@ class TorchHooksJacobianBackend(AbstractBackend):
         return grads
 
     @instance_buffer_handles
+    def get_jacobian_factored(self, examples, layer_collection):
+        """Store layer activations and output derivatives without forming Jacobians."""
+        if self.centering:
+            raise NotImplementedError(
+                "PFMapFactored does not support centered Jacobians"
+            )
+
+        supported = {"Linear", "Conv1d", "Conv2d", "Embedding"}
+        layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
+        for layer_id, mod in layerid_to_mod.items():
+            if mod.__class__.__name__ not in supported:
+                raise NotImplementedError(
+                    "PFMapFactored supports only Linear, Conv1d, Conv2d, and "
+                    f"Embedding layers; layer {layer_id!r} is {mod.__class__.__name__}"
+                )
+
+        self._handles += self._add_hooks(
+            self._hook_savex,
+            self._hook_compute_factored_grad,
+            layerid_to_mod,
+            layer_collection,
+        )
+        forward = partial(self._forward, layerid_to_mod.values())
+        loader = self._get_dataloader(examples)
+        n_examples = len(loader.sampler)
+        self._buffer["blocks"] = {}
+        self._buffer["n_examples"] = n_examples
+        self._buffer["start"] = 0
+        self._buffer["i_output"] = 0
+        self._buffer["n_output"] = None
+
+        for batch in self._get_iter_loader(loader):
+            self._buffer["xs"] = {}
+            output, backward = forward(*batch)
+            output = output.sum(dim=0)
+            if self._buffer["n_output"] is None:
+                self._buffer["n_output"] = output.size(-1)
+            elif self._buffer["n_output"] != output.size(-1):
+                raise ValueError("Output dimension changed between minibatches")
+            for self._buffer["i_output"] in range(output.size(-1)):
+                backward(
+                    output[self._buffer["i_output"]],
+                    retain_graph=self._buffer["i_output"] < output.size(-1) - 1,
+                )
+            self._buffer["start"] += batch[0].size(0)
+        return self._buffer["blocks"]
+
+    @instance_buffer_handles
     def get_gram_matrix(self, examples, layer_collection):
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
 
@@ -887,6 +935,51 @@ class TorchHooksJacobianBackend(AbstractBackend):
             x,
             gy,
         )
+
+    def _hook_compute_factored_grad(self, mod, gy, layer_id, layer_collection):
+        layer = layer_collection[layer_id]
+        factory = FactoryMap[layer.__class__]
+        x = self._buffer["xs"][mod]
+        batch_size = x.size(0)
+        output_gradients = factory.output_derivatives(mod, layer, gy)
+        if self._buffer["i_output"] == 0:
+            activations = factory.activations(mod, layer, x)
+            if activations.size(1) != output_gradients.size(1):
+                raise RuntimeError(
+                    "Misaligned activations and output gradients for "
+                    f"layer {layer_id!r}"
+                )
+            if layer_id not in self._buffer["blocks"]:
+                self._buffer["blocks"][layer_id] = (
+                    torch.empty(
+                        self._buffer["n_examples"],
+                        *activations.shape[1:],
+                        dtype=activations.dtype,
+                        device=activations.device,
+                    ),
+                    torch.empty(
+                        self._buffer["n_output"],
+                        self._buffer["n_examples"],
+                        *output_gradients.shape[1:],
+                        dtype=output_gradients.dtype,
+                        device=output_gradients.device,
+                    ),
+                )
+            self._buffer["blocks"][layer_id][0][
+                self._buffer["start"] : self._buffer["start"] + batch_size
+            ].copy_(activations)
+        elif layer_id not in self._buffer["blocks"]:
+            raise RuntimeError(f"Missing first output gradient for layer {layer_id!r}")
+
+        gradients = self._buffer["blocks"][layer_id][1]
+        if output_gradients.shape[1:] != gradients.shape[2:]:
+            raise RuntimeError(
+                f"Output-gradient shape changed for layer {layer_id!r}"
+            )
+        gradients[
+            self._buffer["i_output"],
+            self._buffer["start"] : self._buffer["start"] + batch_size,
+        ].copy_(output_gradients)
 
     def _hook_compute_diag(self, mod, gy, layer_id, layer_collection):
         x = self._buffer["xs"][mod]

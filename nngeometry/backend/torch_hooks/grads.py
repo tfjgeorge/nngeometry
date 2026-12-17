@@ -110,6 +110,17 @@ class JacobianFactory:
 
 class LinearJacobianFactory(JacobianFactory):
     @classmethod
+    def activations(cls, mod, layer, x):
+        x = x.reshape(x.size(0), -1, x.size(-1))
+        if layer.has_bias():
+            x = torch.cat([x, torch.ones_like(x[..., :1])], dim=-1)
+        return x
+
+    @classmethod
+    def output_derivatives(cls, mod, layer, gy):
+        return gy.reshape(gy.size(0), -1, gy.size(-1))
+
+    @classmethod
     def flat_grad(cls, buffer, mod, layer, x, gy):
         bs = x.size(0)
         w_numel = layer.weight.numel()
@@ -248,6 +259,25 @@ class LinearJacobianFactory(JacobianFactory):
 
 
 class Conv2dJacobianFactory(JacobianFactory):
+    @classmethod
+    def activations(cls, mod, layer, x):
+        activations = F.unfold(
+            x,
+            kernel_size=mod.kernel_size,
+            stride=mod.stride,
+            padding=mod.padding,
+            dilation=mod.dilation,
+        ).transpose(1, 2)
+        if layer.has_bias():
+            activations = torch.cat(
+                [activations, torch.ones_like(activations[..., :1])], dim=-1
+            )
+        return activations
+
+    @classmethod
+    def output_derivatives(cls, mod, layer, gy):
+        return gy.flatten(2).transpose(1, 2)
+
     @classmethod
     def flat_grad(cls, buffer, mod, layer, x, gy):
         bs = x.size(0)
@@ -557,6 +587,25 @@ class Affine1dJacobianFactory(JacobianFactory):
 
 class Conv1dJacobianFactory(JacobianFactory):
     @classmethod
+    def activations(cls, mod, layer, x):
+        activations = F.unfold(
+            x.unsqueeze(2),
+            kernel_size=(1, mod.kernel_size[0]),
+            stride=(1, mod.stride[0]),
+            padding=(0, mod.padding[0]),
+            dilation=(1, mod.dilation[0]),
+        ).transpose(1, 2)
+        if layer.has_bias():
+            activations = torch.cat(
+                [activations, torch.ones_like(activations[..., :1])], dim=-1
+            )
+        return activations
+
+    @classmethod
+    def output_derivatives(cls, mod, layer, gy):
+        return gy.transpose(1, 2)
+
+    @classmethod
     def flat_grad(cls, buffer, mod, layer, x, gy):
         bs = x.size(0)
         w_numel = layer.weight.numel()
@@ -688,6 +737,20 @@ def check_embedding_arguments(mod):
 
 
 class EmbeddingJacobianFactory(JacobianFactory):
+    @classmethod
+    def activations(cls, mod, layer, x):
+        check_embedding_arguments(mod)
+        if x.dtype not in (torch.int32, torch.int64):
+            raise TypeError("Embedding indices must have an integer dtype")
+        return F.one_hot(
+            x.to(torch.long).reshape(x.size(0), -1),
+            num_classes=layer.num_embeddings,
+        ).to(dtype=mod.weight.dtype)
+
+    @classmethod
+    def output_derivatives(cls, mod, layer, gy):
+        return gy.reshape(gy.size(0), -1, layer.embedding_dim)
+
     @classmethod
     def flat_grad(cls, buffer, mod, layer, x, gy):
         check_embedding_arguments(mod)

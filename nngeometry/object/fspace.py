@@ -41,7 +41,7 @@ class FMatAbstract(ABC):
         """
         if isinstance(x, FVector):
             return self.solveFVec(x, regul=regul, solve=solve, **kwargs)
-        elif isinstance(x, PFMapDense):
+        elif isinstance(x, PFMap):
             return self.solvePFMap(x, regul=regul, solve=solve, **kwargs)
         else:
             raise NotImplementedError(
@@ -82,6 +82,15 @@ class FMatDense(FMatAbstract):
         sM = self.data.size()
         M = self.data.view(-1, sM[2] * sM[3])
         sJ = pfmap.size()
+        if not isinstance(pfmap, PFMapDense):
+            pfmap = PFMapDense(
+                pfmap.layer_collection,
+                self.generator,
+                data=pfmap.to_torch(),
+            )
+            sJ = pfmap.size()
+        # FMatDense has an explicitly dense function-space result, so converting
+        # the input map here is an intentional compatibility fallback.
         J = pfmap.to_torch().view(sJ[0] * sJ[1], -1)
         return PFMapDense(
             self.layer_collection,
@@ -171,6 +180,12 @@ class FMatDense(FMatAbstract):
         return FVector(vector_repr=solution.view(s[0], s[1]))
 
     def solvePFMap(self, pfmap, regul=1e-8, solve="default"):
+        if not isinstance(pfmap, PFMapDense):
+            pfmap = PFMapDense(
+                pfmap.layer_collection,
+                self.generator,
+                data=pfmap.to_torch(),
+            )
         s = self.data.size()
         sJ = pfmap.size()
         J = pfmap.to_torch().view(sJ[0] * sJ[1], -1)

@@ -4,7 +4,7 @@ import torch
 
 from nngeometry.layercollection import LayerCollection
 from nngeometry.maths import kronecker
-from nngeometry.object.map import PFMapBlock
+from nngeometry.object.map import PFMapBlock, PFMapFactoredBlock
 from nngeometry.object.vector import PVectorBlock
 
 
@@ -46,11 +46,18 @@ class PBlock(ABC):
         raise NotImplementedError
 
     def solvePFMap(self, values, regul=1e-8, solve="solve", **kwargs):
+        if isinstance(values, PFMapFactoredBlock):
+            values = PFMapBlock(values.to_tuple(), layer=self.layer)
         weight_shape = self.layer.weight.size
-        leading_shape = values.weight.shape[: -len(weight_shape)]
-        flattened_weight = values.weight.reshape(-1, *weight_shape)
+        value_block = (
+            values
+            if isinstance(values, PFMapBlock)
+            else PFMapBlock(values, self.layer)
+        )
+        leading_shape = value_block.weight.shape[: -len(weight_shape)]
+        flattened_weight = value_block.weight.reshape(-1, *weight_shape)
         flattened_bias = (
-            values.bias.reshape(-1, *self.layer.bias.size)
+            value_block.bias.reshape(-1, *self.layer.bias.size)
             if self.layer.has_bias()
             else None
         )
@@ -82,6 +89,8 @@ class PBlock(ABC):
         return PFMapBlock(result, layer=self.layer)
 
     def mapTMmap(self, values, reduction="sum"):
+        if isinstance(values, PFMapFactoredBlock):
+            return values.mapTMmap(self, reduction=reduction)
         leading_shape = values.weight.shape[:2]
         flattened_values = [
             value.reshape(-1, *value.shape[2:]) for value in values.to_tuple()

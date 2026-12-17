@@ -1,14 +1,22 @@
 import pytest
 import torch
-from tasks import get_conv_gn_task, get_conv_task, get_fullyconnect_task
+from tasks import (
+    get_conv1d_task,
+    get_conv_gn_task,
+    get_conv_task,
+    get_embedding_task,
+    get_fullyconnect_task,
+    get_linear_fc_task,
+)
 
 from nngeometry import Jacobian
 from nngeometry.gram import GramMatrix
 from nngeometry.metrics import GradientSecondMoment
 from nngeometry.object.fspace import FMatDense
-from nngeometry.object.map import PFMapDense
-from nngeometry.object.pspace import PMatDense
-from nngeometry.object.vector import random_fvector, random_pvector
+from nngeometry.object.map import PFMapDense, PFMapFactored
+from nngeometry.object.pspace import PMatBlockDiag, PMatDense
+from nngeometry.object.pspace.pblocks import PBlockDense
+from nngeometry.object.vector import FVector, random_fvector, random_pvector
 
 nonlinear_tasks = [get_conv_gn_task, get_fullyconnect_task, get_conv_task]
 
@@ -68,3 +76,131 @@ def test_jacobian():
             jacobian.adjoint() @ dw
         with pytest.raises(TypeError):
             df @ jacobian.adjoint()
+
+
+@pytest.mark.parametrize(
+    "get_task",
+    [
+        get_fullyconnect_task,
+        get_conv_task,
+        get_conv1d_task,
+        get_embedding_task,
+        get_linear_fc_task,
+    ],
+)
+def test_factored_jacobian_products(get_task):
+    loader, layer_collection, _, model, function = get_task()
+    dense = Jacobian(model, loader, function, PFMapDense, layer_collection)
+    factored = Jacobian(model, loader, function, PFMapFactored, layer_collection)
+
+    torch.testing.assert_close(factored.to_torch(), dense.to_torch())
+    for layer_id in layer_collection.layers:
+        for expected, actual in zip(
+            dense.to_layer_block(layer_id).to_tuple(),
+            factored.to_torch_layer(layer_id),
+        ):
+            torch.testing.assert_close(actual, expected)
+
+    parameter_map = PFMapDense(
+        layer_collection,
+        data=torch.randn(2, 3, layer_collection.numel(), dtype=dense.to_torch().dtype),
+    )
+    parameter_vector = random_pvector(layer_collection, dtype=dense.to_torch().dtype)
+    function_vector = FVector(
+        torch.randn(factored.size(0), factored.size(1), dtype=dense.to_torch().dtype)
+    )
+    function_map = PFMapDense(
+        layer_collection,
+        data=torch.randn(
+            factored.size(0), factored.size(1), 4, dtype=dense.to_torch().dtype
+        ),
+    )
+
+    torch.testing.assert_close(
+        factored.jvp(parameter_vector).to_torch(),
+        dense.jvp(parameter_vector).to_torch(),
+    )
+    torch.testing.assert_close(
+        factored.vjp(function_vector).to_torch(), dense.vjp(function_vector).to_torch()
+    )
+    torch.testing.assert_close(
+        factored.batched_jvp(parameter_map).to_torch(),
+        dense.batched_jvp(parameter_map).to_torch(),
+    )
+    torch.testing.assert_close(
+        factored.batched_vjp(function_map).to_torch(),
+        dense.batched_vjp(function_map).to_torch(),
+    )
+    torch.testing.assert_close(
+        function_vector.to_torch().mul(factored.jvp(parameter_vector).to_torch()).sum(),
+        parameter_vector.to_torch().dot(factored.vjp(function_vector).to_torch()),
+    )
+
+
+def test_factored_jacobian_rejects_centering():
+    loader, layer_collection, _, model, function = get_fullyconnect_task()
+    from nngeometry.backend import TorchHooksJacobianBackend
+
+    backend = TorchHooksJacobianBackend(model, function=function, centering=True)
+    with pytest.raises(NotImplementedError, match="centered"):
+        PFMapFactored(
+            generator=backend, examples=loader, layer_collection=layer_collection
+        )
+
+
+def test_factored_jacobian_blockdiag_consumers():
+    loader, layer_collection, _, model, function = get_fullyconnect_task()
+    dense = Jacobian(model, loader, function, PFMapDense, layer_collection)
+    factored = Jacobian(model, loader, function, PFMapFactored, layer_collection)
+    blocks = {
+        layer_id: PBlockDense(
+            torch.eye(layer.numel(), dtype=dense.to_torch().dtype), layer
+        )
+        for layer_id, layer in layer_collection.layers.items()
+    }
+    pmat = PMatBlockDiag(layer_collection, generator=None, data=blocks)
+
+    torch.testing.assert_close(
+        pmat.mapTMmap(factored, reduction="diag"),
+        pmat.mapTMmap(dense, reduction="diag"),
+    )
+    product = pmat @ factored.adjoint()
+    torch.testing.assert_close(product.adjoint().to_torch(), dense.to_torch())
+
+
+def test_factored_embedding_map_quadratic_form():
+    loader, layer_collection, _, model, function = get_embedding_task()
+    dense = Jacobian(model, loader, function, PFMapDense, layer_collection)
+    factored = Jacobian(model, loader, function, PFMapFactored, layer_collection)
+    blocks = {
+        layer_id: PBlockDense(
+            torch.eye(layer.numel(), dtype=dense.to_torch().dtype), layer
+        )
+        for layer_id, layer in layer_collection.layers.items()
+    }
+    pmat = PMatBlockDiag(layer_collection, generator=None, data=blocks)
+
+    torch.testing.assert_close(
+        pmat.mapTMmap(factored, reduction="diag"),
+        pmat.mapTMmap(dense, reduction="diag"),
+    )
+    torch.testing.assert_close(
+        (pmat @ factored.adjoint()).adjoint().to_torch(), dense.to_torch()
+    )
+
+
+def test_fspace_dense_multiplication_with_factored_map():
+    loader, layer_collection, _, model, function = get_fullyconnect_task()
+    dense = Jacobian(model, loader, function, PFMapDense, layer_collection)
+    factored = Jacobian(model, loader, function, PFMapFactored, layer_collection)
+    fmat = FMatDense(
+        layer_collection,
+        generator=None,
+        data=torch.eye(factored.size(0) * factored.size(1)).reshape(
+            factored.size(0), factored.size(1), factored.size(0), factored.size(1)
+        ),
+    )
+
+    torch.testing.assert_close(
+        (fmat @ factored).to_torch(), (fmat @ dense).to_torch()
+    )
