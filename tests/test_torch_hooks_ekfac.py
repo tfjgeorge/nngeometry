@@ -277,6 +277,16 @@ def test_ekfac_mmap_factored_map(get_task):
     expected = torch.matmul(factored.to_torch(), matrix.to_torch().t())
     torch.testing.assert_close(result.to_torch(), expected)
 
+    regul = 1e-6
+    dense_matrix = matrix.to_torch()
+    max_eval = torch.linalg.norm(dense_matrix, ord=2)
+    solved = matrix.solve(factored, regul=regul * max_eval, solve="lstsq")
+    dense_rhs = factored.to_torch().reshape(-1, matrix.size(0)).t()
+    expected_solve = torch.linalg.lstsq(
+        dense_matrix, dense_rhs, rcond=regul, driver="gelsd"
+    )[0].t().reshape_as(factored.to_torch())
+    torch.testing.assert_close(solved.to_torch(), expected_solve)
+
     for layer_id, block in matrix.data.items():
         factored_block = factored.to_layer_block(layer_id)
         projected = block.project_to_kfe_pfmapblockfactored(factored_block)
