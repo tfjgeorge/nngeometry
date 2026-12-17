@@ -11,7 +11,12 @@ from tasks import (
 from utils import check_ratio
 
 from nngeometry.backend import TorchHooksJacobianBackend
-from nngeometry.object.map import PFMapDense, PFMapFactored, PFMapFactoredBlock
+from nngeometry.object.map import (
+    PFMapBlockDense,
+    PFMapBlockFactored,
+    PFMapBlocks,
+    PFMapDense,
+)
 from nngeometry.object.pspace import PMatBlockDiag, PMatEKFAC, PMatKFAC
 from nngeometry.object.pspace.pblocks import PBlockEKFAC
 from nngeometry.object.vector import random_pvector
@@ -217,13 +222,11 @@ def test_ekfac_mmap_factored_map(get_task):
     generator = TorchHooksJacobianBackend(model=model, function=function)
     matrix = PMatEKFAC(generator=generator, examples=loader, layer_collection=lc)
     matrix.update_diag(loader)
-    factored = PFMapFactored(generator=generator, examples=loader, layer_collection=lc)
+    factored = PFMapBlocks(generator=generator, examples=loader, layer_collection=lc)
 
     result = matrix.mmap(factored)
-    assert isinstance(result, PFMapFactored)
-    assert all(
-        isinstance(block, PFMapFactoredBlock) for block in result.data.values()
-    )
+    assert isinstance(result, PFMapBlocks)
+    assert all(isinstance(block, PFMapBlockDense) for block in result.data.values())
     expected = torch.matmul(factored.to_torch(), matrix.to_torch().t())
     torch.testing.assert_close(result.to_torch(), expected)
 
@@ -233,9 +236,9 @@ def test_ekfac_mmap_factored_map(get_task):
         data=factored.to_torch(),
     )
     dense_result = matrix.mmap(dense)
-    assert isinstance(dense_result, PFMapFactored)
+    assert isinstance(dense_result, PFMapBlocks)
     assert all(
-        isinstance(block, PFMapFactoredBlock) for block in dense_result.data.values()
+        isinstance(block, PFMapBlockFactored) for block in dense_result.data.values()
     )
     torch.testing.assert_close(
         dense_result.to_torch(), torch.matmul(dense.to_torch(), matrix.to_torch().t())

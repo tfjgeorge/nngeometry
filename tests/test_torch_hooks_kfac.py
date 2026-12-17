@@ -19,7 +19,7 @@ from nngeometry.backend import TorchHooksJacobianBackend
 from nngeometry.layercollection import LayerCollection
 from nngeometry.maths import kronecker
 from nngeometry.object import PMatBlockDiag, PMatKFAC
-from nngeometry.object.map import PFMapDense, PFMapFactored, PFMapFactoredBlock
+from nngeometry.object.map import PFMapBlockFactored, PFMapBlocks, PFMapDense
 from nngeometry.object.vector import PVector, random_pvector
 
 if torch.cuda.is_available():
@@ -173,13 +173,13 @@ def test_pblock_kfac_mmap(get_task):
     loader, lc, _, model, function = get_task()
     generator = TorchHooksJacobianBackend(model=model, function=function)
     matrix = PMatKFAC(generator=generator, examples=loader, layer_collection=lc)
-    factored = PFMapFactored(generator=generator, examples=loader, layer_collection=lc)
+    factored = PFMapBlocks(generator=generator, examples=loader, layer_collection=lc)
 
     result = matrix.mmap(factored)
-    assert isinstance(result, PFMapFactored)
+    assert isinstance(result, PFMapBlocks)
     expected = torch.matmul(factored.to_torch(), matrix.to_torch().t())
     torch.testing.assert_close(result.to_torch(), expected)
-    assert all(isinstance(block, PFMapFactoredBlock) for block in result.data.values())
+    assert all(isinstance(block, PFMapBlockFactored) for block in result.data.values())
 
     dense = PFMapDense(
         layer_collection=lc,
@@ -187,7 +187,7 @@ def test_pblock_kfac_mmap(get_task):
         data=factored.to_torch(),
     )
     dense_result = matrix.mmap(dense)
-    assert isinstance(dense_result, PFMapFactored)
+    assert isinstance(dense_result, PFMapBlocks)
     torch.testing.assert_close(
         dense_result.to_torch(),
         torch.matmul(dense.to_torch(), matrix.to_torch().t()),

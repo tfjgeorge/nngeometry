@@ -420,7 +420,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
         """Store layer activations and output derivatives without forming Jacobians."""
         if self.centering:
             raise NotImplementedError(
-                "PFMapFactored does not support centered Jacobians"
+                "PFMapBlocks does not support centered Jacobians"
             )
 
         supported = {"Linear", "Conv1d", "Conv2d", "Embedding"}
@@ -428,7 +428,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
         for layer_id, mod in layerid_to_mod.items():
             if mod.__class__.__name__ not in supported:
                 raise NotImplementedError(
-                    "PFMapFactored supports only Linear, Conv1d, Conv2d, and "
+                    "PFMapBlocks supports only Linear, Conv1d, Conv2d, and "
                     f"Embedding layers; layer {layer_id!r} is {mod.__class__.__name__}"
                 )
 

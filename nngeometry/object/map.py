@@ -67,7 +67,7 @@ class PFMapAdjoint:
         return self.pfmap
 
 
-class PFMapDenseBlock:
+class PFMapBlockDense:
     """A PFMap block containing one layer's weight and bias components."""
 
     def __init__(self, data, layer):
@@ -164,8 +164,19 @@ class PFMapDenseBlock:
     def __len__(self):
         return 2 if self.layer.has_bias() else 1
 
+    def jvp(self, vector_block):
+        """Apply this dense Jacobian block to a parameter-vector block."""
+        return torch.einsum(
+            "onp,p->on", self.to_torch(), vector_block.to_torch()
+        )
 
-class PFMapFactoredBlock:
+    def vjp(self, vector):
+        """Apply the transpose of this dense Jacobian block."""
+        grad = torch.einsum("on,onp->p", vector.to_torch(), self.to_torch())
+        return PVectorBlock.from_tensor(grad, self.layer)
+
+
+class PFMapBlockFactored:
     """Layer Jacobian block stored as aligned activations and output gradients.
 
     ``activations`` has shape ``(examples, locations, input_features)`` and
@@ -292,89 +303,122 @@ class PFMapFactoredBlock:
     def to_tuple(self):
         return (self.weight, self.bias) if self.layer.has_bias() else (self.weight,)
 
+    def jvp(self, vector_block):
+        """Apply this factored Jacobian block to a parameter-vector block."""
+        if self.layer.__class__.__name__ == "EmbeddingLayer":
+            if self.activations.ndim == 3:
+                projected = torch.einsum(
+                    "nsv,ve->nse", self.activations, vector_block.weight
+                )
+            else:
+                projected = torch.nn.functional.embedding(
+                    self.activations, vector_block.weight
+                )
+        else:
+            weight = vector_block.weight.reshape(self.layer.weight.size[0], -1)
+            if self.layer.has_bias():
+                weight = torch.cat([weight, vector_block.bias.reshape(-1, 1)], dim=1)
+            projected = torch.einsum("nsa,ca->nsc", self.activations, weight)
+        return torch.einsum("onsc,nsc->on", self.output_gradients, projected)
+
+    def vjp(self, vector):
+        """Apply the transpose of this factored Jacobian block."""
+        weighted = torch.einsum(
+            "on,onsc->nsc", vector.to_torch(), self.output_gradients
+        )
+        if self.layer.__class__.__name__ == "EmbeddingLayer":
+            grad = self.contract(weighted)
+            values = (grad.sum(dim=0).reshape(*self.layer.weight.size),)
+        else:
+            grad = torch.einsum("nsc,nsa->ca", weighted, self.activations)
+            if self.layer.has_bias():
+                values = (
+                    grad[..., :-1].reshape(*self.layer.weight.size),
+                    grad[..., -1].reshape(*self.layer.bias.size),
+                )
+            else:
+                values = (grad.reshape(*self.layer.weight.size),)
+        return PVectorBlock(values, self.layer)
+
 
 class PFMapBlocks(PFMap, AdjointMixin):
-    """A per-layer collection of dense or factored PFMap blocks."""
+    """Jacobian map stored as per-layer dense or factored blocks.
 
-    def __init__(self, layer_collection, data):
+    Each layer may independently use a :class:`PFMapBlockDense` or
+    :class:`PFMapBlockFactored` representation.
+    """
+
+    def __init__(self, layer_collection, data=None, generator=None, examples=None):
+        self.generator = generator
         self.layer_collection = layer_collection
+        if data is None:
+            if generator is None:
+                raise ValueError("One of generator or data must be provided")
+            factors = generator.get_jacobian_factored(examples, layer_collection)
+            data = {
+                layer_id: PFMapBlockFactored(factors[layer_id], layer)
+                for layer_id, layer in layer_collection.layers.items()
+            }
+        else:
+            data = {
+                layer_id: (
+                    block
+                    if isinstance(block, (PFMapBlockDense, PFMapBlockFactored))
+                    else PFMapBlockDense(block, layer_collection.layers[layer_id])
+                )
+                for layer_id, block in data.items()
+            }
         if set(data) != set(layer_collection.layers):
             raise ValueError("Map blocks must contain every layer exactly once")
-        self.data = {
-            layer_id: (
-                block
-                if isinstance(block, (PFMapDenseBlock, PFMapFactoredBlock))
-                else PFMapDenseBlock(block, layer=layer_collection.layers[layer_id])
-            )
-            for layer_id, block in data.items()
-        }
+        if any(
+            not isinstance(block, (PFMapBlockDense, PFMapBlockFactored))
+            for block in data.values()
+        ):
+            raise TypeError("PFMapBlocks data must contain dense or factored blocks")
+        self.data = data
+        if data:
+            first = next(iter(data.values()))
+            self._output_size, self._example_size = first.to_torch().shape[:2]
+        else:
+            self._output_size = self._example_size = 0
+
+    def size(self, dim=None):
+        shape = torch.Size(
+            (self._output_size, self._example_size, self.layer_collection.numel())
+        )
+        return shape if dim is None else shape[dim]
+
+    def to_torch_layer(self, layer_id):
+        return self.data[layer_id].to_tuple()
+
+    def to_layer_block(self, layer_id):
+        return self.data[layer_id]
+
+    def iter_by_layer(self):
+        for layer_id, layer in self.layer_collection.layers.items():
+            yield layer_id, layer, self.to_layer_block(layer_id)
 
     def to_torch(self):
+        if not self.data:
+            return torch.empty(self.size(), device="cpu")
         parts = []
         for layer_id in self.layer_collection.layers:
             block = self.data[layer_id]
             parts.append(block.to_torch())
         return torch.cat(parts, dim=-1)
 
-    def size(self, dim=None):
-        size = self.to_torch().size()
-        return size if dim is None else size[dim]
-
-    def iter_by_layer(self):
-        for layer_id, layer in self.layer_collection.layers.items():
-            yield layer_id, layer, self.data[layer_id]
-
-    def to_layer_block(self, layer_id):
-        return self.data[layer_id]
-
-    def to_torch_layer(self, layer_id):
-        return self.data[layer_id].to_tuple()
-
     def jvp(self, vector):
         result = None
         v_blocks = vector.to_dict()
         for layer_id, block in self.data.items():
-            if isinstance(block, PFMapFactoredBlock):
-                projected = PFMapFactored._project_factor(block, v_blocks[layer_id])
-                contribution = torch.einsum(
-                    "onsc,nsc->on", block.output_gradients, projected
-                )
-            else:
-                dense = block.to_torch()
-                contribution = torch.mv(
-                    dense.reshape(-1, dense.size(-1)),
-                    v_blocks[layer_id].to_torch().reshape(-1),
-                ).reshape(self.size(0), self.size(1))
+            contribution = block.jvp(v_blocks[layer_id])
             result = contribution if result is None else result + contribution
         return FVector(vector_repr=result)
 
     def vjp(self, vector):
         result = {}
-        for layer_id, layer, block in self.iter_by_layer():
-            if isinstance(block, PFMapFactoredBlock):
-                weighted = torch.einsum(
-                    "on,onsc->nsc", vector.to_torch(), block.output_gradients
-                )
-                if layer.__class__.__name__ == "EmbeddingLayer":
-                    grad = block.contract(weighted)
-                    values = (grad.sum(dim=0).reshape(*layer.weight.size),)
-                elif layer.has_bias():
-                    grad = torch.einsum("nsc,nsa->ca", weighted, block.activations)
-                    values = (
-                        grad[..., :-1].reshape(*layer.weight.size),
-                        grad[..., -1].reshape(*layer.bias.size),
-                    )
-                else:
-                    grad = torch.einsum("nsc,nsa->ca", weighted, block.activations)
-                    values = (grad.reshape(*layer.weight.size),)
-                result[layer_id] = PVectorBlock(values, layer)
-            else:
-                dense = block.to_torch()
-                flat = torch.mv(
-                    dense.reshape(-1, dense.size(-1)).t(),
-                    vector.to_torch().reshape(-1),
-                )
-                result[layer_id] = PVectorBlock.from_tensor(flat, layer)
+        for layer_id, block in self.data.items():
+            result[layer_id] = block.vjp(vector)
         return PVector(self.layer_collection, dict_repr=result)
 
     def batched_jvp(self, pfmap):
@@ -393,11 +437,16 @@ class PFMapBlocks(PFMap, AdjointMixin):
         )
 
     def batched_vjp(self, pfmap):
-        maps = pfmap.to_torch().reshape(-1, pfmap.size(-1))
+        other = pfmap.to_torch()
+        if other.shape[:2] != self.size()[:2]:
+            raise ValueError("PFMap leading dimensions must match the Jacobian")
+        other = other.reshape(self.size(0) * self.size(1), -1)
         result = torch.stack(
             [
-                self.vjp(FVector(row.reshape(self.size(0), self.size(1)))).to_torch()
-                for row in maps
+                self.vjp(
+                    FVector(other[:, index].reshape(self.size(0), self.size(1)))
+                ).to_torch()
+                for index in range(other.size(1))
             ],
             dim=1,
         )
@@ -406,6 +455,64 @@ class PFMapBlocks(PFMap, AdjointMixin):
         return PMatDense(
             self.layer_collection, DummyGenerator(result.device), data=result
         )
+
+    def __rmul__(self, scalar):
+        return PFMapBlocks(
+            self.layer_collection,
+            generator=self.generator,
+            data={
+                layer_id: (
+                    PFMapBlockFactored(
+                        (block.activations, scalar * block.output_gradients),
+                        block.layer,
+                    )
+                    if isinstance(block, PFMapBlockFactored)
+                    else PFMapBlockDense(
+                        tuple(scalar * part for part in block.to_tuple()), block.layer
+                    )
+                )
+                for layer_id, block in self.data.items()
+            },
+        )
+
+    def __mul__(self, scalar):
+        return scalar * self
+
+    def __truediv__(self, scalar):
+        return (1.0 / scalar) * self
+
+    def to(self, **kwargs):
+        return PFMapBlocks(
+            self.layer_collection,
+            generator=self.generator,
+            data={
+                layer_id: (
+                    PFMapBlockFactored(
+                        (
+                            (
+                                block.activations.to(device=kwargs["device"])
+                                if "device" in kwargs
+                                else block.activations
+                            )
+                            if block.layer.__class__.__name__ == "EmbeddingLayer"
+                            else block.activations.to(**kwargs),
+                            block.output_gradients.to(**kwargs),
+                        ),
+                        block.layer,
+                    )
+                    if isinstance(block, PFMapBlockFactored)
+                    else PFMapBlockDense(
+                        tuple(part.to(**kwargs) for part in block.to_tuple()),
+                        block.layer,
+                    )
+                )
+                for layer_id, block in self.data.items()
+            },
+        )
+
+    @staticmethod
+    def from_dict(layer_collection, generator, data_dict):
+        return PFMapBlocks(layer_collection, generator=generator, data=data_dict)
 
 
 class PFMapDense(PFMap, AdjointMixin):
@@ -500,7 +607,7 @@ class PFMapDense(PFMap, AdjointMixin):
     def to_layer_block(self, layer_id):
         start = self.layer_collection.p_pos[layer_id]
         layer = self.layer_collection.layers[layer_id]
-        return PFMapDenseBlock.from_tensor(self.data, layer=layer, start=start)
+        return PFMapBlockDense.from_tensor(self.data, layer=layer, start=start)
 
     def to_torch_layer(self, layer_id):
         return self.to_layer_block(layer_id).to_tuple()
@@ -527,224 +634,14 @@ class PFMapDense(PFMap, AdjointMixin):
         parts = []
         for layer_id in layer_collection.layers:
             block = data_dict[layer_id]
-            if not isinstance(block, PFMapDenseBlock):
-                block = PFMapDenseBlock(block, layer_collection.layers[layer_id])
+            if not isinstance(block, PFMapBlockDense):
+                block = PFMapBlockDense(block, layer_collection.layers[layer_id])
             parts.append(block.to_torch())
         return PFMapDense(
             layer_collection,
             generator=generator,
             data=torch.cat(parts, dim=2),
         )
-
-
-class PFMapFactored(PFMap, AdjointMixin):
-    """Jacobian map stored as per-layer activation/output-gradient factors."""
-
-    def __init__(self, layer_collection, generator=None, data=None, examples=None):
-        self.generator = generator
-        self.layer_collection = layer_collection
-        if data is not None:
-            self.data = {
-                layer_id: (
-                block
-                if isinstance(block, PFMapFactoredBlock)
-                else PFMapFactoredBlock.from_dense(
-                    block.to_torch(), layer=layer_collection.layers[layer_id]
-                )
-                if isinstance(block, PFMapDenseBlock)
-                else PFMapFactoredBlock(block, layer_collection.layers[layer_id])
-                )
-                for layer_id, block in data.items()
-            }
-        elif generator is None:
-            raise ValueError("One of generator or data must be provided")
-        else:
-            factors = generator.get_jacobian_factored(examples, layer_collection)
-            self.data = {
-                layer_id: PFMapFactoredBlock(factors[layer_id], layer)
-                for layer_id, layer in layer_collection.layers.items()
-            }
-        if set(self.data) != set(layer_collection.layers):
-            raise ValueError("Factored map data must contain every layer exactly once")
-        if self.data and any(
-            not isinstance(block, PFMapFactoredBlock) for block in self.data.values()
-        ):
-            raise TypeError("PFMapFactored data must contain PFMapFactoredBlock values")
-        if self.data:
-            first = next(iter(self.data.values()))
-            self._output_size = first.output_gradients.size(0)
-            self._example_size = first.output_gradients.size(1)
-        else:
-            self._output_size = self._example_size = 0
-
-    def size(self, dim=None):
-        shape = torch.Size(
-            (self._output_size, self._example_size, self.layer_collection.numel())
-        )
-        return shape if dim is None else shape[dim]
-
-    def to_torch_layer(self, layer_id):
-        return self.data[layer_id].to_tuple()
-
-    def to_layer_block(self, layer_id):
-        return self.data[layer_id]
-
-    def iter_by_layer(self):
-        for layer_id, layer in self.layer_collection.layers.items():
-            yield layer_id, layer, self.to_layer_block(layer_id)
-
-    def to_torch(self):
-        if not self.data:
-            return torch.empty(self.size(), device="cpu")
-        parts = []
-        for layer_id in self.layer_collection.layers:
-            block = self.data[layer_id]
-            parts.append(block.to_torch())
-        return torch.cat(parts, dim=-1)
-
-    @staticmethod
-    def _project_factor(block, vector_block):
-        layer = block.layer
-        activations = block.activations
-        if layer.__class__.__name__ == "EmbeddingLayer":
-            if activations.ndim == 3:
-                return torch.einsum("nsv,ve->nse", activations, vector_block.weight)
-            return torch.nn.functional.embedding(activations, vector_block.weight)
-        weight = vector_block.weight.reshape(layer.weight.size[0], -1)
-        if layer.has_bias():
-            weight = torch.cat([weight, vector_block.bias.reshape(-1, 1)], dim=1)
-        return torch.einsum("nsa,ca->nsc", activations, weight)
-
-    def jvp(self, v):
-        result = None
-        v_blocks = v.to_dict()
-        for layer_id, block in self.data.items():
-            projected = self._project_factor(block, v_blocks[layer_id])
-            contribution = torch.einsum(
-                "onsc,nsc->on", block.output_gradients, projected
-            )
-            result = contribution if result is None else result + contribution
-        if result is None:
-            result = torch.zeros(self.size()[:2])
-        return FVector(vector_repr=result)
-
-    def vjp(self, v):
-        output_values = v.to_torch()
-        result = {}
-        for layer_id, block in self.data.items():
-            weighted_gradients = torch.einsum(
-                "on,onsc->nsc", output_values, block.output_gradients
-            )
-            layer = block.layer
-            if layer.__class__.__name__ == "EmbeddingLayer":
-                parameter_matrix = block.contract(weighted_gradients)
-                weight = parameter_matrix.sum(dim=0).reshape(*layer.weight.size)
-                result[layer_id] = (weight,)
-                continue
-            parameter_matrix = torch.einsum(
-                "nsc,nsa->ca", weighted_gradients, block.activations
-            )
-            if layer.has_bias():
-                weight = parameter_matrix[:, :-1].reshape(*layer.weight.size)
-                bias = parameter_matrix[:, -1].reshape(*layer.bias.size)
-                result[layer_id] = (weight, bias)
-            else:
-                result[layer_id] = (parameter_matrix.reshape(*layer.weight.size),)
-        return PVector(self.layer_collection, dict_repr=result)
-
-    def batched_jvp(self, pfmap):
-        vectors = []
-        for i in range(pfmap.size(0)):
-            for j in range(pfmap.size(1)):
-                blocks = {}
-                for layer_id, layer in self.layer_collection.layers.items():
-                    map_block = pfmap.to_layer_block(layer_id)
-                    blocks[layer_id] = PVectorBlock(
-                        tuple(part[i, j] for part in map_block.to_tuple()), layer
-                    )
-                vectors.append(PVector(self.layer_collection, dict_repr=blocks))
-        result = torch.stack(
-            [self.jvp(vector).to_torch() for vector in vectors],
-            dim=-1,
-        ).reshape(self.size(0), self.size(1), pfmap.size(0), pfmap.size(1))
-        from nngeometry.object.fspace import FMatDense
-
-        device = (
-            next(iter(self.data.values())).activations.device
-            if self.data
-            else result.device
-        )
-        return FMatDense(self.layer_collection, DummyGenerator(device), data=result)
-
-    def batched_vjp(self, pfmap):
-        from nngeometry.object.pspace import PMatDense
-
-        other = pfmap.to_torch()
-        if other.shape[:2] != self.size()[:2]:
-            raise ValueError("PFMap leading dimensions must match the Jacobian")
-        other = other.reshape(self.size(0) * self.size(1), -1)
-        result = torch.stack(
-            [
-                self.vjp(
-                    FVector(other[:, index].reshape(self.size(0), self.size(1)))
-                ).to_torch()
-                for index in range(other.size(1))
-            ],
-            dim=1,
-        )
-        return PMatDense(
-            self.layer_collection, DummyGenerator(other.device), data=result
-        )
-
-    def __rmul__(self, scalar):
-        return PFMapFactored(
-            self.layer_collection,
-            generator=self.generator,
-            data={
-                layer_id: PFMapFactoredBlock(
-                    (
-                        block.activations,
-                        scalar * block.output_gradients,
-                    ),
-                    block.layer,
-                )
-                for layer_id, block in self.data.items()
-            },
-        )
-
-    def __mul__(self, scalar):
-        return scalar * self
-
-    def __truediv__(self, scalar):
-        return (1.0 / scalar) * self
-
-    def to(self, **kwargs):
-        return PFMapFactored(
-            self.layer_collection,
-            self.generator,
-            {
-                layer_id: PFMapFactoredBlock(
-                    (
-                        (
-                            (
-                                block.activations.to(device=kwargs["device"])
-                                if "device" in kwargs
-                                else block.activations
-                            )
-                            if block.layer.__class__.__name__ == "EmbeddingLayer"
-                            else block.activations.to(**kwargs)
-                        ),
-                        block.output_gradients.to(**kwargs),
-                    ),
-                    block.layer,
-                )
-                for layer_id, block in self.data.items()
-            },
-        )
-
-    @staticmethod
-    def from_dict(layer_collection, generator, data_dict):
-        return PFMapFactored(layer_collection, generator=generator, data=data_dict)
 
 
 class PFMapImplicit(PFMap):

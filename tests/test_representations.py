@@ -16,8 +16,8 @@ from nngeometry.object import (
     PBlockEKFAC,
     PBlockKFAC,
     PBlockQuasiDiag,
+    PFMapBlocks,
     PFMapDense,
-    PFMapFactored,
     PMatBlockDiag,
     PMatDense,
     PMatDiag,
@@ -306,7 +306,7 @@ def test_pfmap_factored_scalar_operations():
     loader, lc, _, model, function = get_fullyconnect_task()
     generator = TorchHooksJacobianBackend(model=model, function=function)
     dense = PFMapDense(generator=generator, examples=loader, layer_collection=lc)
-    factored = PFMapFactored(generator=generator, examples=loader, layer_collection=lc)
+    factored = PFMapBlocks(generator=generator, examples=loader, layer_collection=lc)
 
     expected = dense.to_torch()
     torch.testing.assert_close((1.23 * factored).to_torch(), 1.23 * expected)

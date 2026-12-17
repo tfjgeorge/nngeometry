@@ -15,8 +15,8 @@ from nngeometry.layercollection import (
 from nngeometry.object.map import (
     PFMap,
     PFMapAdjoint,
+    PFMapBlocks,
     PFMapDense,
-    PFMapFactored,
 )
 from nngeometry.object.pspace.pblocks import (
     PBlock,
@@ -152,7 +152,7 @@ class PMatAbstract(ABC):
         raise NotImplementedError
 
     def solvePFMap(self, x, regul, solve, **kwargs):
-        if isinstance(x, PFMapFactored):
+        if isinstance(x, PFMapBlocks):
             dense = PFMapDense(
                 layer_collection=x.layer_collection,
                 generator=x.generator,
@@ -647,7 +647,7 @@ class PMatBlockDiag(PMatAbstract):
             layer_id: self.data[layer_id].mmap(pfmap.to_layer_block(layer_id))
             for layer_id in self.layer_collection.layers
         }
-        return PFMapFactored(
+        return PFMapBlocks(
             layer_collection=pfmap.layer_collection,
             generator=pfmap.generator,
             data=blocks,
