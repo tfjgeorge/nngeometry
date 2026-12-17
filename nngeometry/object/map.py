@@ -220,35 +220,6 @@ class PFMapFactoredBlock:
     def to_tuple(self):
         return (self.weight, self.bias) if self.layer.has_bias() else (self.weight,)
 
-    def mapTMmap(self, pblock, reduction="sum"):
-        outputs, examples = self.output_gradients.shape[:2]
-        quadratic = []
-        for output_index in range(outputs):
-            per_example = []
-            for example_index in range(examples):
-                grad = torch.einsum(
-                    "sc,sa->ca",
-                    self.output_gradients[output_index, example_index],
-                    self.activations[example_index],
-                )
-                if self.layer.__class__.__name__ == "EmbeddingLayer":
-                    values = (grad.transpose(0, 1).reshape(*self.layer.weight.size),)
-                elif self.layer.has_bias():
-                    values = (
-                        grad[..., :-1].reshape(*self.layer.weight.size),
-                        grad[..., -1].reshape(*self.layer.bias.size),
-                    )
-                else:
-                    values = (grad.reshape(*self.layer.weight.size),)
-                per_example.append(pblock.vTMv(PVectorBlock(values, layer=self.layer)))
-            quadratic.append(torch.stack(per_example))
-        quadratic = torch.stack(quadratic)
-        if reduction == "sum":
-            return quadratic.sum(dim=0)
-        if reduction == "diag":
-            return quadratic
-        raise NotImplementedError
-
     def mv_map(self, pblock):
         outputs, examples = self.output_gradients.shape[:2]
         if self.layer.__class__.__name__ == "EmbeddingLayer":

@@ -81,13 +81,6 @@ class PMatAbstract(ABC):
         :param pfmap: the PFMap to multiply
         :type pfmap: :class:`.object.map.PFMap`
         """
-        if isinstance(self, PMatBlockDiag) and isinstance(pfmap, PFMapFactored):
-            blocks = {
-                layer_id: pfmap.data[layer_id].mv_map(self.data[layer_id])
-                for layer_id in self.layer_collection.layers
-            }
-            return PFMapBlocks(pfmap.layer_collection, blocks)
-
         J_dense = pfmap.to_torch()
         sJ = J_dense.size()
         J_dense = J_dense.view(sJ[0] * sJ[1], sJ[2])
@@ -649,6 +642,14 @@ class PMatBlockDiag(PMatAbstract):
             out_dict[layer_id] = self.data[layer_id].mv(values)
         return PVector(layer_collection=layer_collection, dict_repr=out_dict)
 
+    def mmap(self, pfmap):
+        self._operation_hooks()
+        blocks = {
+            layer_id: self.data[layer_id].mmap(pfmap.to_layer_block(layer_id))
+            for layer_id in self.layer_collection.layers
+        }
+        return PFMapBlocks(pfmap.layer_collection, blocks)
+
     def solvePVec(self, x, regul=1e-8, solve="solve", **kwargs):
         out_dict = {}
         layer_collection = self.layer_collection.merge(x.layer_collection)
@@ -790,14 +791,6 @@ class PMatBlockDiag(PMatAbstract):
 
     def mapTMmap(self, pfmap, reduction="sum"):
         self._operation_hooks()
-        if isinstance(pfmap, PFMapFactored):
-            results = [
-                pfmap.data[layer_id].mapTMmap(
-                    self.data[layer_id], reduction=reduction
-                )
-                for layer_id in self.layer_collection.layers
-            ]
-            return torch.stack(results).sum(dim=0)
         results = [
             self.data[layer_id].mapTMmap(
                 pfmap.to_layer_block(layer_id), reduction=reduction

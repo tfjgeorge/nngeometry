@@ -95,9 +95,15 @@ def test_factored_jacobian_products(get_task):
 
     torch.testing.assert_close(factored.to_torch(), dense.to_torch())
     for layer_id in layer_collection.layers:
+        factored_block = factored.to_layer_block(layer_id)
+        dense_block = dense.to_layer_block(layer_id)
+        torch.testing.assert_close(factored_block.weight, dense_block.weight)
+        if factored_block.layer.has_bias():
+            torch.testing.assert_close(factored_block.bias, dense_block.bias)
+        else:
+            assert factored_block.bias is None
         for expected, actual in zip(
-            dense.to_layer_block(layer_id).to_tuple(),
-            factored.to_torch_layer(layer_id),
+            dense_block.to_tuple(), factored_block.to_tuple()
         ):
             torch.testing.assert_close(actual, expected)
 

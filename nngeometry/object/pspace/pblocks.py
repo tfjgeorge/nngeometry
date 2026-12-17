@@ -90,7 +90,37 @@ class PBlock(ABC):
 
     def mapTMmap(self, values, reduction="sum"):
         if isinstance(values, PFMapFactoredBlock):
-            return values.mapTMmap(self, reduction=reduction)
+            outputs, examples = values.output_gradients.shape[:2]
+            quadratic = []
+            for output_index in range(outputs):
+                per_example = []
+                for example_index in range(examples):
+                    grad = torch.einsum(
+                        "sc,sa->ca",
+                        values.output_gradients[output_index, example_index],
+                        values.activations[example_index],
+                    )
+                    if values.layer.__class__.__name__ == "EmbeddingLayer":
+                        components = (
+                            grad.transpose(0, 1).reshape(*self.layer.weight.size),
+                        )
+                    elif self.layer.has_bias():
+                        components = (
+                            grad[..., :-1].reshape(*self.layer.weight.size),
+                            grad[..., -1].reshape(*self.layer.bias.size),
+                        )
+                    else:
+                        components = (grad.reshape(*self.layer.weight.size),)
+                    per_example.append(
+                        self.vTMv(PVectorBlock(components, layer=self.layer))
+                    )
+                quadratic.append(torch.stack(per_example))
+            quadratic = torch.stack(quadratic)
+            if reduction == "sum":
+                return quadratic.sum(dim=0)
+            if reduction == "diag":
+                return quadratic
+            raise NotImplementedError
         leading_shape = values.weight.shape[:2]
         flattened_values = [
             value.reshape(-1, *value.shape[2:]) for value in values.to_tuple()
@@ -111,6 +141,18 @@ class PBlock(ABC):
         if reduction == "diag":
             return quadratic
         raise NotImplementedError
+
+    def mmap(self, values):
+        value_tensor = values.to_torch()
+        leading_shape = value_tensor.shape[:-1]
+        flattened_values = value_tensor.reshape(-1, value_tensor.size(-1))
+        transformed = [
+            self.mv(PVectorBlock.from_tensor(value, layer=self.layer)).to_torch()
+            for value in flattened_values
+        ]
+        return PFMapBlock.from_tensor(
+            torch.stack(transformed).reshape(*leading_shape, -1), layer=self.layer
+        )
 
     def inv(self, regul=1e-8):
         raise NotImplementedError
@@ -472,6 +514,32 @@ class PBlockEKFAC(PBlock):
         result = torch.mm(torch.mm(evecs_g, projected * diag), evecs_a.t())
         return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
 
+    def mmap(self, values):
+        if not isinstance(values, PFMapFactoredBlock):
+            return super().mmap(values)
+
+        evecs_a, evecs_g = self.evecs
+        activations = values.activations
+        output_gradients = values.output_gradients
+        projected_activations = torch.mm(
+            activations.reshape(-1, activations.size(-1)), evecs_a
+        ).reshape(*activations.shape[:-1], -1)
+        projected_gradients = torch.mm(
+            output_gradients.reshape(-1, output_gradients.size(-1)), evecs_g
+        ).reshape(*output_gradients.shape[:-1], -1)
+        if self.layer.transposed:
+            diag = self.diag.reshape(evecs_a.size(1), evecs_g.size(1)).t()
+        else:
+            diag = self.diag.reshape(evecs_g.size(1), evecs_a.size(1))
+        projected = torch.einsum(
+            "onsg,nsa,ga->onga", projected_gradients, projected_activations, diag
+        )
+        if self.layer.transposed:
+            projected = projected.transpose(-1, -2)
+            evecs_a, evecs_g = evecs_g, evecs_a
+        result = torch.einsum("...ab,ka,lb->...kl", projected, evecs_g, evecs_a)
+        return PFMapBlock.from_tensor_homogeneous(result, layer=self.layer)
+
     def vTMv(self, vector):
         evecs_a, evecs_g = self.evecs
         if self.layer.transposed:
@@ -526,6 +594,8 @@ class PBlockEKFAC(PBlock):
         return PBlockEKFAC((self.evecs, diag), layer=self.layer)
 
     def mapTMmap(self, values, reduction="sum"):
+        if isinstance(values, PFMapFactoredBlock):
+            return super().mapTMmap(values, reduction=reduction)
         evecs_a, evecs_g = self.evecs
         if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a

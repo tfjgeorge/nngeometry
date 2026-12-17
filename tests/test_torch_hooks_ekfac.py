@@ -11,7 +11,7 @@ from tasks import (
 from utils import check_ratio
 
 from nngeometry.backend import TorchHooksJacobianBackend
-from nngeometry.object.map import PFMapDense
+from nngeometry.object.map import PFMapDense, PFMapFactored
 from nngeometry.object.pspace import PMatBlockDiag, PMatEKFAC, PMatKFAC
 from nngeometry.object.pspace.pblocks import PBlockEKFAC
 from nngeometry.object.vector import random_pvector
@@ -207,6 +207,39 @@ def test_pspace_ekfac_vs_direct():
             torch.testing.assert_close(1.23 * M_ekfac_torch, M_mul.to_torch())
 
             M_ekfac.update_diag(loader)
+
+
+@pytest.mark.parametrize(
+    "get_task", [get_fullyconnect_task, get_embedding_task, get_conv_task]
+)
+def test_ekfac_mmap_factored_map(get_task):
+    loader, lc, _, model, function = get_task()
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    matrix = PMatEKFAC(generator=generator, examples=loader, layer_collection=lc)
+    matrix.update_diag(loader)
+    factored = PFMapFactored(generator=generator, examples=loader, layer_collection=lc)
+
+    result = matrix.mmap(factored)
+    expected = torch.matmul(factored.to_torch(), matrix.to_torch().t())
+    torch.testing.assert_close(result.to_torch(), expected)
+
+    dense = PFMapDense(
+        layer_collection=lc,
+        generator=generator,
+        data=factored.to_torch(),
+    )
+    torch.testing.assert_close(
+        matrix.mmap(dense).to_torch(),
+        torch.matmul(dense.to_torch(), matrix.to_torch().t()),
+    )
+
+    layer_id = next(iter(lc.layers))
+    block_result = matrix.data[layer_id].mmap(factored.to_layer_block(layer_id))
+    block_expected = torch.matmul(
+        factored.to_layer_block(layer_id).to_torch(),
+        matrix.data[layer_id].to_torch().t(),
+    )
+    torch.testing.assert_close(block_result.to_torch(), block_expected)
 
 
 def test_ekfac_kfac_vs_one_iter_kpsvd():
