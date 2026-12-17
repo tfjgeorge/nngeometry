@@ -166,9 +166,6 @@ class PFMapBlockDense:
             else weight
         )
 
-    def __len__(self):
-        return 2 if self.layer.has_bias() else 1
-
     def jvp(self, vector_block):
         """Apply this dense Jacobian block to a parameter-vector block."""
         return torch.einsum("onp,p->on", self.to_torch(), vector_block.to_torch())
@@ -426,9 +423,7 @@ class PFMapBlocks(PFMap, AdjointMixin):
         ):
             raise TypeError("PFMapBlocks data must contain dense or factored blocks")
         self.data = data
-        self._output_size, self._example_size = next(
-            iter(data.values())
-        ).size()[:2]
+        self._output_size, self._example_size = next(iter(data.values())).size()[:2]
 
     @staticmethod
     def _make_factored_block(factors, layer, mod):
@@ -446,13 +441,7 @@ class PFMapBlocks(PFMap, AdjointMixin):
     def to_layer_block(self, layer_id):
         return self.data[layer_id]
 
-    def iter_by_layer(self):
-        for layer_id, layer in self.layer_collection.layers.items():
-            yield layer_id, layer, self.to_layer_block(layer_id)
-
     def to_torch(self):
-        if not self.data:
-            return torch.empty(self.size(), device="cpu")
         parts = []
         for layer_id in self.layer_collection.layers:
             block = self.data[layer_id]
@@ -624,9 +613,6 @@ class PFMapDense(PFMap, AdjointMixin):
         start = self.layer_collection.p_pos[layer_id]
         layer = self.layer_collection.layers[layer_id]
         return PFMapBlockDense.from_tensor(self.data, layer=layer, start=start)
-
-    def to_torch_layer(self, layer_id):
-        return self.to_layer_block(layer_id).to_tuple()
 
     def to_flat_dict(self):
         flat_dict = {}
