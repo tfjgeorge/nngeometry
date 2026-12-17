@@ -278,6 +278,10 @@ class PFMapBlocks(PFMap, AdjointMixin):
         size = self.to_torch().size()
         return size if dim is None else size[dim]
 
+    def iter_by_layer(self):
+        for layer_id, layer in self.layer_collection.layers.items():
+            yield layer_id, layer, self.data[layer_id]
+
     def to_layer_block(self, layer_id):
         return self.data[layer_id]
 
@@ -446,6 +450,11 @@ class PFMapDense(PFMap, AdjointMixin):
             data=x * self.data,
         )
 
+    def iter_by_layer(self):
+        layer_collection = self.layer_collection
+        for layer_id, layer in layer_collection.layers.items():
+            yield layer_id, layer, self.to_layer_block(layer_id)
+
     def to_layer_block(self, layer_id):
         start = self.layer_collection.p_pos[layer_id]
         layer = self.layer_collection.layers[layer_id]
@@ -533,6 +542,10 @@ class PFMapFactored(PFMap, AdjointMixin):
 
     def to_layer_block(self, layer_id):
         return self.data[layer_id]
+
+    def iter_by_layer(self):
+        for layer_id, layer in self.layer_collection.layers.items():
+            yield layer_id, layer, self.to_layer_block(layer_id)
 
     def to_torch(self):
         if not self.data:
