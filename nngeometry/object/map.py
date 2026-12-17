@@ -66,6 +66,9 @@ class PFMapAdjoint:
     def adjoint(self):
         return self.pfmap
 
+    def nelement(self):
+        return self.pfmap.nelement()
+
 
 class PFMapBlockDense:
     """A PFMap block containing one layer's weight and bias components."""
@@ -139,6 +142,11 @@ class PFMapBlockDense:
 
     def to_tuple(self):
         return (self.weight, self.bias) if self.layer.has_bias() else (self.weight,)
+
+    def nelement(self):
+        return self.weight.nelement() + (
+            self.bias.nelement() if self.bias is not None else 0
+        )
 
     def to_torch(self):
         weight = self.weight.reshape(
@@ -215,6 +223,11 @@ class PFMapBlockFactored:
             self.x, self.gy = data
         else:
             self._activations, self._output_gradients = data
+
+    def nelement(self):
+        if self._raw:
+            return self.x.nelement() + self.gy.nelement()
+        return self._activations.nelement() + self._output_gradients.nelement()
 
     @property
     def _factory(self):
@@ -434,6 +447,9 @@ class PFMapBlocks(PFMap, AdjointMixin):
         )
         return shape if dim is None else shape[dim]
 
+    def nelement(self):
+        return sum(block.nelement() for block in self.data.values())
+
     def to_layer_block(self, layer_id):
         return self.data[layer_id]
 
@@ -529,6 +545,9 @@ class PFMapDense(PFMap, AdjointMixin):
 
     def to_torch(self):
         return self.data
+
+    def nelement(self):
+        return self.data.nelement()
 
     def size(self, dim=None):
         if dim is None:
@@ -654,6 +673,9 @@ class PFMapImplicit(PFMap):
 
     def batched_jvp(self, pfmap):
         raise NotImplementedError()
+
+    def nelement(self):
+        return 0
 
 
 def random_pfmap(layer_collection, output_size, device=None, dtype=torch.float64):

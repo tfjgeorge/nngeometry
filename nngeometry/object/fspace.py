@@ -127,6 +127,9 @@ class FMatDense(FMatAbstract):
     def to_torch(self):
         return self.data
 
+    def nelement(self):
+        return self.data.nelement()
+
     def __add__(self, other):
         return FMatDense(
             layer_collection=self.layer_collection,

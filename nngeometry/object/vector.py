@@ -114,6 +114,9 @@ class PVectorBlock:
     def to_tuple(self):
         return (self.weight, self.bias) if self.layer.has_bias() else (self.weight,)
 
+    def nelement(self):
+        return self.weight.numel() + (self.bias.numel() if self.bias is not None else 0)
+
     def to_torch(self):
         weight_shape = self.layer.weight.size
         parts = [self.weight.reshape(*self.weight.shape[: -len(weight_shape)], -1)]
@@ -493,6 +496,11 @@ class PVector:
         """
         return (self.layer_collection.numel(),)
 
+    def nelement(self):
+        if self.vector_repr is not None:
+            return self.vector_repr.numel()
+        return sum(block.nelement() for block in self.dict_repr.values())
+
 
 class FVector:
     """
@@ -504,6 +512,9 @@ class FVector:
 
     def to_torch(self):
         return self.vector_repr
+
+    def nelement(self):
+        return self.vector_repr.numel()
 
     def __add__(self, other):
         return FVector(self.vector_repr + other.vector_repr)

@@ -21,6 +21,9 @@ class PBlock(ABC):
     def to_torch(self):
         raise NotImplementedError
 
+    def nelement(self):
+        return self.to_torch().nelement()
+
     @abstractmethod
     def trace(self):
         raise NotImplementedError
@@ -292,6 +295,9 @@ class PBlockKFAC(PBlock):
     def trace(self):
         return torch.trace(self.a) * torch.trace(self.g)
 
+    def nelement(self):
+        return self.a.nelement() + self.g.nelement()
+
     def get_diag(self, split_weight_bias=True):
         a, g = (self.g, self.a) if self.layer.transposed else (self.a, self.g)
         diag = torch.diag(g).view(-1, 1) * torch.diag(a).view(1, -1)
@@ -513,6 +519,9 @@ class PBlockEKFAC(PBlock):
 
     def trace(self):
         return self.diag.sum()
+
+    def nelement(self):
+        return sum(evec.nelement() for evec in self.evecs) + self.diag.nelement()
 
     def get_device(self):
         return self.diag.device
@@ -792,6 +801,11 @@ class PBlockQuasiDiag(PBlock):
 
     def trace(self):
         return self.diag.sum()
+
+    def nelement(self):
+        return self.diag.nelement() + (
+            self.cross.nelement() if self.cross is not None else 0
+        )
 
     def get_diag(self, split_weight_bias=True):
         return self.diag

@@ -55,6 +55,9 @@ class PMatAbstract(ABC):
     def to_torch(self):
         raise NotImplementedError
 
+    def nelement(self):
+        return self.to_torch().nelement()
+
     @abstractmethod
     def trace(self):
         raise NotImplementedError
@@ -451,6 +454,9 @@ class PMatDiag(PMatAbstract):
     def to_torch(self):
         return torch.diag(self.data)
 
+    def nelement(self):
+        return self.data.nelement()
+
     def get_diag(self):
         return self.data
 
@@ -602,6 +608,9 @@ class PMatBlockDiag(PMatAbstract):
     def trace(self):
         self._operation_hooks()
         return sum(block.trace() for block in self.data.values())
+
+    def nelement(self):
+        return sum(block.nelement() for block in self.data.values())
 
     def get_device(self):
         return next(iter(self.data.values())).get_device()
@@ -1059,6 +1068,9 @@ class PMatImplicit(PMatAbstract):
     def get_device(self):
         return "none"
 
+    def nelement(self):
+        return 0
+
 
 class PMatLowRank(PMatAbstract):
     def __init__(self, layer_collection, generator, data=None, examples=None, **kwargs):
@@ -1100,6 +1112,9 @@ class PMatLowRank(PMatAbstract):
             self.data.view(-1, self.data.size(-1)).t(),
             self.data.view(-1, self.data.size(-1)),
         )
+
+    def nelement(self):
+        return self.data.nelement()
 
     def mv(self, v):
         data_mat = self.data.view(-1, self.data.size(-1))
@@ -1319,6 +1334,9 @@ class PMatEye(PMatAbstract):
 
     def get_device(self):
         return self.scaling.device
+
+    def nelement(self):
+        return self.scaling.nelement()
 
     def get_diag(self):
         return self.scaling * torch.ones(
