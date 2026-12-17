@@ -573,7 +573,7 @@ class PBlockEKFAC(PBlock):
             dense_result = PFMapBlockDense.from_tensor_homogeneous(
                 result, layer=self.layer
             )
-            return PFMapBlockFactored.from_dense(
+            return PFMapBlockDense.from_dense(
                 dense_result.to_torch(), layer=self.layer
             )
 
