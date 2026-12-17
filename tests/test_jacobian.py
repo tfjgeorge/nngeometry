@@ -248,6 +248,54 @@ def test_factored_jvp_vjp_with_unsupported_layer():
     )
 
 
+def test_raw_unsupported_factored_block_falls_back_to_dense():
+    from nngeometry.backend import TorchHooksJacobianBackend
+
+    loader, layer_collection, _, model, function = get_conv_gn_task()
+    dense = Jacobian(model, loader, function, PFMapDense, layer_collection)
+
+    generator = TorchHooksJacobianBackend(model, function=function)
+    factors = generator.get_jacobian_factored(loader, layer_collection)
+    module_map = layer_collection.get_layerid_module_map(model)
+    raw_blocks = {
+        layer_id: PFMapBlockFactored(
+            factors[layer_id],
+            layer,
+            mod=module_map[layer_id],
+            raw=True,
+        )
+        for layer_id, layer in layer_collection.layers.items()
+    }
+
+    layer_id = next(
+        layer_id
+        for layer_id, block in raw_blocks.items()
+        if not block._supports_factored_operations
+    )
+    block = raw_blocks[layer_id]
+    expected = dense.to_layer_block(layer_id)
+
+    torch.testing.assert_close(block.weight, expected.weight)
+    torch.testing.assert_close(block.bias, expected.bias)
+    for actual, reference in zip(block.to_tuple(), expected.to_tuple()):
+        torch.testing.assert_close(actual, reference)
+
+    parameter_vector = random_pvector(layer_collection, dtype=dense.to_torch().dtype)
+    function_vector = FVector(
+        torch.randn(dense.size(0), dense.size(1), dtype=dense.to_torch().dtype)
+    )
+    parameter_block = parameter_vector.to_pvectorblock_layer(layer_id)
+
+    torch.testing.assert_close(
+        block.jvp(parameter_block),
+        expected.jvp(parameter_block),
+    )
+    torch.testing.assert_close(
+        block.vjp(function_vector).to_torch(),
+        expected.vjp(function_vector).to_torch(),
+    )
+
+
 def test_mixed_pfmap_block_representations():
     loader, layer_collection, _, model, function = get_fullyconnect_task()
     dense = Jacobian(model, loader, function, PFMapDense, layer_collection)
