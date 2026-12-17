@@ -419,9 +419,7 @@ class TorchHooksJacobianBackend(AbstractBackend):
     def get_jacobian_factored(self, examples, layer_collection):
         """Store layer activations and output derivatives without forming Jacobians."""
         if self.centering:
-            raise NotImplementedError(
-                "PFMapBlocks does not support centered Jacobians"
-            )
+            raise NotImplementedError("PFMapBlocks does not support centered Jacobians")
 
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
 
@@ -952,14 +950,9 @@ class TorchHooksJacobianBackend(AbstractBackend):
             self._buffer["blocks"][layer_id][0][
                 self._buffer["start"] : self._buffer["start"] + batch_size
             ].copy_(x)
-        elif layer_id not in self._buffer["blocks"]:
-            raise RuntimeError(f"Missing first output gradient for layer {layer_id!r}")
 
         gradients = self._buffer["blocks"][layer_id][1]
-        if gy.shape[1:] != gradients.shape[2:]:
-            raise RuntimeError(
-                f"Output-gradient shape changed for layer {layer_id!r}"
-            )
+
         gradients[
             self._buffer["i_output"],
             self._buffer["start"] : self._buffer["start"] + batch_size,
