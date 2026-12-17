@@ -207,6 +207,6 @@ def test_fspace_dense_multiplication_with_factored_map():
         ),
     )
 
-    torch.testing.assert_close(
-        (fmat @ factored).to_torch(), (fmat @ dense).to_torch()
-    )
+    with pytest.warns(UserWarning, match="loses the memory benefit"):
+        factored_product = (fmat @ factored).to_torch()
+    torch.testing.assert_close(factored_product, (fmat @ dense).to_torch())

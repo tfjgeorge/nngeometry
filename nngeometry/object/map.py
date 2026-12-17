@@ -165,10 +165,6 @@ class PFMapDenseBlock:
         return 2 if self.layer.has_bias() else 1
 
 
-# Kept as an alias for callers that used the original per-layer dense block name.
-PFMapBlock = PFMapDenseBlock
-
-
 class PFMapFactoredBlock:
     """Layer Jacobian block stored as aligned activations and output gradients.
 

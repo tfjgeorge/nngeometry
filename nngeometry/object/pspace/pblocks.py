@@ -4,7 +4,7 @@ import torch
 
 from nngeometry.layercollection import LayerCollection
 from nngeometry.maths import kronecker
-from nngeometry.object.map import PFMapBlock, PFMapFactoredBlock
+from nngeometry.object.map import PFMapDenseBlock, PFMapFactoredBlock
 from nngeometry.object.vector import PVectorBlock
 
 
@@ -47,12 +47,12 @@ class PBlock(ABC):
 
     def solvePFMap(self, values, regul=1e-8, solve="solve", **kwargs):
         if isinstance(values, PFMapFactoredBlock):
-            values = PFMapBlock(values.to_tuple(), layer=self.layer)
+            values = PFMapDenseBlock(values.to_tuple(), layer=self.layer)
         weight_shape = self.layer.weight.size
         value_block = (
             values
-            if isinstance(values, PFMapBlock)
-            else PFMapBlock(values, self.layer)
+            if isinstance(values, PFMapDenseBlock)
+            else PFMapDenseBlock(values, self.layer)
         )
         leading_shape = value_block.weight.shape[: -len(weight_shape)]
         flattened_weight = value_block.weight.reshape(-1, *weight_shape)
@@ -86,7 +86,7 @@ class PBlock(ABC):
                 [solution.bias for solution in solutions]
             ).reshape(*leading_shape, *solutions[0].bias.shape)
             result = (result_weight, result_bias)
-        return PFMapBlock(result, layer=self.layer)
+        return PFMapDenseBlock(result, layer=self.layer)
 
     def mapTMmap(self, values, reduction="sum"):
         if isinstance(values, PFMapFactoredBlock):
@@ -150,7 +150,7 @@ class PBlock(ABC):
             self.mv(PVectorBlock.from_tensor(value, layer=self.layer)).to_torch()
             for value in flattened_values
         ]
-        return PFMapBlock.from_tensor(
+        return PFMapDenseBlock.from_tensor(
             torch.stack(transformed).reshape(*leading_shape, -1), layer=self.layer
         )
 
@@ -538,7 +538,7 @@ class PBlockEKFAC(PBlock):
             projected = projected.transpose(-1, -2)
             evecs_a, evecs_g = evecs_g, evecs_a
         result = torch.einsum("...ab,ka,lb->...kl", projected, evecs_g, evecs_a)
-        return PFMapBlock.from_tensor_homogeneous(result, layer=self.layer)
+        return PFMapDenseBlock.from_tensor_homogeneous(result, layer=self.layer)
 
     def vTMv(self, vector):
         evecs_a, evecs_g = self.evecs
@@ -582,7 +582,7 @@ class PBlockEKFAC(PBlock):
         result = torch.einsum(
             "...ab,ka,lb->...kl", projected, evecs_g, evecs_a
         )
-        return PFMapBlock.from_tensor_homogeneous(result, layer=self.layer)
+        return PFMapDenseBlock.from_tensor_homogeneous(result, layer=self.layer)
 
     def pow(self, power, regul=1e-8, impl="default"):
         if impl == "default":

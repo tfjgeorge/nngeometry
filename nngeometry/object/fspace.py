@@ -83,6 +83,13 @@ class FMatDense(FMatAbstract):
         M = self.data.view(-1, sM[2] * sM[3])
         sJ = pfmap.size()
         if not isinstance(pfmap, PFMapDense):
+            warnings.warn(
+                "Converting a non-dense PFMap to a dense block for FMatDense "
+                "multiplication; this loses the memory benefit of factored "
+                "representations.",
+                UserWarning,
+                stacklevel=2,
+            )
             pfmap = PFMapDense(
                 pfmap.layer_collection,
                 self.generator,

@@ -6,7 +6,7 @@ from tasks import ConvNet
 from utils import check_ratio, check_tensors
 
 from nngeometry.layercollection import LayerCollection
-from nngeometry.object.map import PFMapBlock, PFMapDense
+from nngeometry.object.map import PFMapDense, PFMapDenseBlock
 from nngeometry.object.pspace.pblocks import PBlockDense
 from nngeometry.object.vector import (
     PVector,
@@ -114,26 +114,30 @@ def test_pfmap_block_conversions():
     weight = torch.randn(4, 5, *layer.weight.size)
     bias = torch.randn(4, 5, *layer.bias.size)
 
-    block = PFMapBlock((weight, bias), layer=layer)
+    block = PFMapDenseBlock((weight, bias), layer=layer)
     dense = torch.cat([weight.reshape(4, 5, -1), bias.reshape(4, 5, -1)], dim=-1)
     torch.testing.assert_close(block.to_torch(), dense)
-    torch.testing.assert_close(PFMapBlock.from_tensor(dense, layer).to_torch(), dense)
+    torch.testing.assert_close(
+        PFMapDenseBlock.from_tensor(dense, layer).to_torch(), dense
+    )
     padded_dense = torch.cat([torch.zeros(4, 5, 1), dense, torch.ones(4, 5, 2)], dim=-1)
     torch.testing.assert_close(
-        PFMapBlock.from_tensor(padded_dense, layer, start=1).to_torch(), dense
+        PFMapDenseBlock.from_tensor(padded_dense, layer, start=1).to_torch(), dense
     )
     assert block.to_tuple()[0] is weight
     assert block.to_tuple()[1] is bias
     homogeneous = torch.cat([weight.reshape(4, 5, 2, -1), bias.unsqueeze(-1)], dim=-1)
     torch.testing.assert_close(block.to_torch_homogeneous(), homogeneous)
     torch.testing.assert_close(
-        PFMapBlock.from_tensor_homogeneous(homogeneous, layer).to_torch_homogeneous(),
+        PFMapDenseBlock.from_tensor_homogeneous(
+            homogeneous, layer
+        ).to_torch_homogeneous(),
         homogeneous,
     )
 
     pfmap = PFMapDense(layer_collection=layer_collection, data=dense)
     layer_block = pfmap.to_layer_block(layer_id)
-    assert isinstance(layer_block, PFMapBlock)
+    assert isinstance(layer_block, PFMapDenseBlock)
     torch.testing.assert_close(layer_block.to_torch(), dense)
     flat_dict = pfmap.to_flat_dict()
     assert flat_dict[layer_id + ".weight"].shape == (20, *layer.weight.size)
@@ -150,18 +154,20 @@ def test_pfmap_block_conversions():
         iter(LayerCollection.from_model(no_bias_model).layers.values())
     )
     no_bias_weight = torch.randn(4, 5, *no_bias_layer.weight.size)
-    no_bias_block = PFMapBlock((no_bias_weight,), layer=no_bias_layer)
+    no_bias_block = PFMapDenseBlock((no_bias_weight,), layer=no_bias_layer)
     no_bias_homogeneous = no_bias_block.to_torch_homogeneous()
     torch.testing.assert_close(
-        PFMapBlock.from_tensor_homogeneous(
+        PFMapDenseBlock.from_tensor_homogeneous(
             no_bias_homogeneous, no_bias_layer
         ).to_torch_homogeneous(),
         no_bias_homogeneous,
     )
-    flattened = PFMapBlock((no_bias_weight.reshape(4, 5, -1),), layer=no_bias_layer)
+    flattened = PFMapDenseBlock(
+        (no_bias_weight.reshape(4, 5, -1),), layer=no_bias_layer
+    )
     torch.testing.assert_close(flattened.to_torch(), no_bias_block.to_torch())
     with pytest.raises(ValueError, match="Expected 1 layer map components"):
-        PFMapBlock((no_bias_weight, no_bias_weight), layer=no_bias_layer)
+        PFMapDenseBlock((no_bias_weight, no_bias_weight), layer=no_bias_layer)
 
 
 def test_add():
