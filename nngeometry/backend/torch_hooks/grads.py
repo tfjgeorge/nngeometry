@@ -22,6 +22,8 @@ from .grads_conv import conv1d_backward, conv2d_backward, convtranspose2d_backwa
 
 
 class JacobianFactory:
+    _supports_factored_operations = False
+
     @classmethod
     def diag(cls, buffer, mod, layer, x, gy):
         bs = x.size(0)
@@ -64,7 +66,9 @@ class JacobianFactory:
         buffer.add_(torch.mv(buffer_flat, v))
 
 
-class FactorizedJacobianFactory:
+class FactorizedJacobianFactory(JacobianFactory):
+    _supports_factored_operations = True
+
     @classmethod
     def kfac_xx(cls, buffer, mod, layer, x, gy):
         x = cls.expand_x(mod, layer, x)
@@ -150,7 +154,7 @@ class FactorizedJacobianFactory:
             )
 
 
-class LinearJacobianFactory(JacobianFactory, FactorizedJacobianFactory):
+class LinearJacobianFactory(FactorizedJacobianFactory):
     @classmethod
     def flat_grad(cls, buffer, mod, layer, x, gy):
         bs = x.size(0)
@@ -231,7 +235,7 @@ class LinearJacobianFactory(JacobianFactory, FactorizedJacobianFactory):
         return gy.view(gy.size(0), -1, gy.size(-1))
 
 
-class Conv2dJacobianFactory(JacobianFactory, FactorizedJacobianFactory):
+class Conv2dJacobianFactory(FactorizedJacobianFactory):
     @classmethod
     def flat_grad(cls, buffer, mod, layer, x, gy):
         bs = x.size(0)
@@ -451,7 +455,7 @@ class Affine1dJacobianFactory(JacobianFactory):
             buffer[:, w_numel:].add_(gy)
 
 
-class Conv1dJacobianFactory(JacobianFactory, FactorizedJacobianFactory):
+class Conv1dJacobianFactory(FactorizedJacobianFactory):
     @classmethod
     def flat_grad(cls, buffer, mod, layer, x, gy):
         bs = x.size(0)
@@ -496,7 +500,7 @@ def check_embedding_arguments(mod):
             handle Embedding layers with default arguments""")
 
 
-class EmbeddingJacobianFactory(JacobianFactory, FactorizedJacobianFactory):
+class EmbeddingJacobianFactory(FactorizedJacobianFactory):
     @classmethod
     def flat_grad(cls, buffer, mod, layer, x, gy):
         check_embedding_arguments(mod)

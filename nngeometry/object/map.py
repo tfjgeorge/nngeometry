@@ -213,8 +213,7 @@ class PFMapBlockFactored:
     def _supports_factored_operations(self):
         return not self._raw or (
             self.mod is not None
-            and hasattr(self._factory, "expand_x")
-            and hasattr(self._factory, "expand_gy")
+            and self._factory._supports_factored_operations
         )
 
     @property
