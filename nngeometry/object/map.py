@@ -256,10 +256,6 @@ class PFMapBlockFactored:
     def _dense_block(self):
         if not self._raw:
             return PFMapBlockDense(self.to_tuple(), layer=self.layer)
-        if self.mod is None:
-            raise RuntimeError(
-                "The module is required to materialize raw Jacobian data"
-            )
         from nngeometry.backend.torch_hooks.grads import FactoryMap
 
         batch_size = self.x.size(0)
