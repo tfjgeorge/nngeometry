@@ -213,8 +213,8 @@ class PFMapBlockFactored:
     def _supports_factored_operations(self):
         return not self._raw or (
             self.mod is not None
-            and hasattr(self._factory, "activations")
-            and hasattr(self._factory, "output_derivatives")
+            and hasattr(self._factory, "expand_x")
+            and hasattr(self._factory, "expand_gy")
         )
 
     @property
@@ -224,7 +224,16 @@ class PFMapBlockFactored:
                 raise NotImplementedError(
                     "This layer does not support factored operations"
                 )
-            return self._factory.activations(self.mod, self.layer, self.x)
+            if self.layer.__class__.__name__ == "EmbeddingLayer":
+                from nngeometry.backend.torch_hooks.grads import (
+                    check_embedding_arguments,
+                )
+
+                check_embedding_arguments(self.mod)
+                if self.x.dtype not in (torch.int32, torch.int64):
+                    raise TypeError("Embedding indices must have an integer dtype")
+                return self.x.reshape(self.x.size(0), -1)
+            return self._factory.expand_x(self.mod, self.layer, self.x)
         return self._activations
 
     @property
@@ -236,7 +245,7 @@ class PFMapBlockFactored:
                 )
             return torch.stack(
                 [
-                    self._factory.output_derivatives(self.mod, self.layer, gradients)
+                    self._factory.expand_gy(self.mod, self.layer, gradients)
                     for gradients in self.gy
                 ]
             )
