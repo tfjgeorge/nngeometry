@@ -175,6 +175,16 @@ class PFMapBlockDense:
         grad = torch.einsum("on,onp->p", vector.to_torch(), self.to_torch())
         return PVectorBlock.from_tensor(grad, self.layer)
 
+    def to(self, **kwargs):
+        return PFMapBlockDense(
+            tuple(part.to(**kwargs) for part in self.to_tuple()), self.layer
+        )
+
+    def __rmul__(self, scalar):
+        return PFMapBlockDense(
+            tuple(scalar * part for part in self.to_tuple()), self.layer
+        )
+
 
 class PFMapBlockFactored:
     """Layer Jacobian block stored as aligned activations and output gradients.
@@ -371,6 +381,36 @@ class PFMapBlockFactored:
             values = (grad.reshape(*self.layer.weight.size),)
         return PVectorBlock(values, self.layer)
 
+    def to(self, **kwargs):
+        if self._raw:
+            if self.x.dtype in (torch.int32, torch.int64) and "dtype" in kwargs:
+                return PFMapBlockFactored(
+                    (
+                        self.activations.to(**kwargs),
+                        self.output_gradients.to(**kwargs),
+                    ),
+                    self.layer,
+                )
+            data = (self.x.to(**kwargs), self.gy.to(**kwargs))
+        else:
+            data = (
+                self.activations.to(**kwargs),
+                self.output_gradients.to(**kwargs),
+            )
+        return PFMapBlockFactored(
+            data, self.layer, mod=self.mod, raw=self._raw
+        )
+
+    def __rmul__(self, scalar):
+        data = (
+            (self.x, scalar * self.gy)
+            if self._raw
+            else (self.activations, scalar * self.output_gradients)
+        )
+        return PFMapBlockFactored(
+            data, self.layer, mod=self.mod, raw=self._raw
+        )
+
 
 class PFMapBlocks(PFMap, AdjointMixin):
     """Jacobian map stored as per-layer dense or factored blocks.
@@ -515,26 +555,7 @@ class PFMapBlocks(PFMap, AdjointMixin):
         return PFMapBlocks(
             self.layer_collection,
             generator=self.generator,
-            data={
-                layer_id: (
-                    PFMapBlockFactored(
-                        (
-                            block.x,
-                            scalar * block.gy,
-                        )
-                        if block._raw
-                        else (block.activations, scalar * block.output_gradients),
-                        block.layer,
-                        mod=block.mod,
-                        raw=block._raw,
-                    )
-                    if isinstance(block, PFMapBlockFactored)
-                    else PFMapBlockDense(
-                        tuple(scalar * part for part in block.to_tuple()), block.layer
-                    )
-                )
-                for layer_id, block in self.data.items()
-            },
+            data={layer_id: scalar * block for layer_id, block in self.data.items()},
         )
 
     def __mul__(self, scalar):
@@ -548,38 +569,7 @@ class PFMapBlocks(PFMap, AdjointMixin):
             self.layer_collection,
             generator=self.generator,
             data={
-                layer_id: (
-                    PFMapBlockFactored(
-                        (
-                            block.x.to(device=kwargs["device"])
-                            if block._raw and block.x.dtype
-                            in (torch.int32, torch.int64)
-                            and "device" in kwargs
-                            else (
-                                block.x
-                                if block._raw
-                                and block.x.dtype in (torch.int32, torch.int64)
-                                else block.x.to(**kwargs)
-                            )
-                            if block._raw
-                            else (
-                                block.activations.to(**kwargs)
-                            ),
-                            block.gy.to(**kwargs)
-                            if block._raw
-                            else block.output_gradients.to(**kwargs),
-                        ),
-                        block.layer,
-                        mod=block.mod,
-                        raw=block._raw,
-                    )
-                    if isinstance(block, PFMapBlockFactored)
-                    else PFMapBlockDense(
-                        tuple(part.to(**kwargs) for part in block.to_tuple()),
-                        block.layer,
-                    )
-                )
-                for layer_id, block in self.data.items()
+                layer_id: block.to(**kwargs) for layer_id, block in self.data.items()
             },
         )
 

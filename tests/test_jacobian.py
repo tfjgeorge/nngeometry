@@ -162,6 +162,20 @@ def test_factored_backend_stores_raw_inputs(get_task):
         assert block.activations.shape[1] == block.output_gradients.shape[2]
 
 
+def test_factored_map_to_preserves_embedding_indices_and_converts_dtype():
+    loader, layer_collection, _, model, function = get_embedding_task()
+    dense = Jacobian(model, loader, function, PFMapDense, layer_collection)
+    factored = Jacobian(model, loader, function, PFMapBlocks, layer_collection)
+
+    converted = factored.to(dtype=torch.float64)
+    torch.testing.assert_close(
+        converted.to_torch(), dense.to(dtype=torch.float64).to_torch()
+    )
+    assert all(
+        block.to_torch().dtype == torch.float64 for block in converted.data.values()
+    )
+
+
 def test_factored_ekfac_mmap_does_not_materialize_input_map(monkeypatch):
     loader, layer_collection, _, model, function = get_fullyconnect_task()
     from nngeometry.backend import TorchHooksJacobianBackend
