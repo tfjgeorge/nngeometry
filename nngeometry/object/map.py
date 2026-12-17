@@ -189,28 +189,36 @@ class PFMapFactoredBlock:
         self.layer = layer
         self.activations, self.output_gradients = data
 
-    def to_torch(self):
-        grad = torch.einsum("onsc,nsa->onca", self.output_gradients, self.activations)
-        if self.layer.__class__.__name__ == "EmbeddingLayer":
-            grad = grad.permute(0, 1, 3, 2)
-            return grad.reshape(*grad.shape[:2], -1)
-        if self.layer.has_bias():
-            weight = grad[..., :-1].reshape(*grad.shape[:2], -1)
-            bias = grad[..., -1].reshape(*grad.shape[:2], -1)
-            return torch.cat([weight, bias], dim=-1)
-        return grad.reshape(*grad.shape[:2], -1)
-
-    def to_tuple(self):
-        flat = self.to_torch()
-        return PFMapDenseBlock.from_tensor(flat, self.layer).to_tuple()
-
     @property
     def weight(self):
-        return self.to_tuple()[0]
+        activations = (
+            self.activations[..., :-1] if self.layer.has_bias() else self.activations
+        )
+        grad = torch.einsum("onsc,nsa->onca", self.output_gradients, activations)
+        if self.layer.__class__.__name__ == "EmbeddingLayer":
+            grad = grad.transpose(-1, -2)
+        return grad.reshape(*grad.shape[:2], *self.layer.weight.size)
 
     @property
     def bias(self):
-        return self.to_tuple()[1] if self.layer.has_bias() else None
+        if not self.layer.has_bias():
+            return None
+        grad = torch.einsum(
+            "onsc,ns->onc", self.output_gradients, self.activations[..., -1]
+        )
+        return grad.reshape(*grad.shape[:2], *self.layer.bias.size)
+
+    def to_torch(self):
+        weight = self.weight
+        weight = weight.reshape(*weight.shape[:2], -1)
+        if not self.layer.has_bias():
+            return weight
+        bias = self.bias
+        bias = bias.reshape(*bias.shape[:2], -1)
+        return torch.cat([weight, bias], dim=-1)
+
+    def to_tuple(self):
+        return (self.weight, self.bias) if self.layer.has_bias() else (self.weight,)
 
     def mapTMmap(self, pblock, reduction="sum"):
         outputs, examples = self.output_gradients.shape[:2]
