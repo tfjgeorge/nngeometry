@@ -2,8 +2,8 @@ import pytest
 import torch
 from torch import nn
 
-from nngeometry.layercollection import GroupNormLayer
-from nngeometry.object.map import PFMapBlockFactored
+from nngeometry.layercollection import GroupNormLayer, LinearLayer
+from nngeometry.object.map import PFMapBlockDense, PFMapBlockFactored
 from nngeometry.object.pspace.pblocks import PBlockDense, PBlockEKFAC, PBlockKFAC
 
 
@@ -75,3 +75,27 @@ def test_ekfac_block_multiplication_is_unsupported():
 
     with pytest.raises(NotImplementedError):
         block.mm(block)
+
+
+def test_dense_pblock_solves_factored_pfmap_without_materializing(monkeypatch):
+    layer = LinearLayer(in_features=2, out_features=2, bias=False)
+    factored = PFMapBlockFactored(
+        (
+            torch.randn(3, 1, 2, dtype=torch.float64),
+            torch.randn(2, 3, 1, 2, dtype=torch.float64),
+        ),
+        layer,
+    )
+    matrix = torch.randn(layer.numel(), layer.numel(), dtype=torch.float64)
+    matrix = matrix @ matrix.t()
+    block = PBlockDense(matrix, layer)
+    dense = PFMapBlockDense(factored.to_tuple(), layer)
+    expected = block.solvePFMap(dense).to_torch()
+
+    def fail_to_tuple():
+        raise AssertionError("factored map should be iterated without materializing")
+
+    monkeypatch.setattr(factored, "to_tuple", fail_to_tuple)
+    actual = block.solvePFMap(factored).to_torch()
+
+    torch.testing.assert_close(actual, expected)

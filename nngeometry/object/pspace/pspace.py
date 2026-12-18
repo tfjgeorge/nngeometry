@@ -126,17 +126,9 @@ class PMatAbstract(ABC):
         :param reduction: one of ["sum", "diag"]
         :type reduction: str
         """
-        sJ = pfmap.size()
-        J_dense = pfmap.to_torch().view(sJ[0] * sJ[1], sJ[2])
-
-        norm2 = []
-        for i in range(J_dense.size(0)):
-            v = PVector(
-                layer_collection=pfmap.layer_collection,
-                vector_repr=J_dense[i, :],
-            )
-            norm2.append(self.vTMv(v))
-        norm2 = torch.stack(norm2).view(*sJ[:-1])
+        norm2 = torch.stack(
+            [self.vTMv(vector) for _, _, vector in pfmap.iter_f_dim()]
+        ).view(*pfmap.size()[:-1])
         if reduction == "sum":
             return norm2.sum(dim=0)
         elif reduction == "diag":
@@ -156,21 +148,13 @@ class PMatAbstract(ABC):
                 data=x.to_torch(),
             )
             return self.solvePFMap(dense, regul, solve, **kwargs)
-        J_dense = x.to_torch()
-        sJ = J_dense.size()
-        J_dense = J_dense.view(sJ[0] * sJ[1], sJ[2])
-
-        vs_solve = []
-        for i in range(J_dense.size(0)):
-            v = PVector(
-                layer_collection=x.layer_collection,
-                vector_repr=J_dense[i, :],
-            )
-            v_solve = self.solvePVec(v, regul=regul, solve=solve, **kwargs)
-            vs_solve.append(v_solve.to_torch())
+        vs_solve = [
+            self.solvePVec(v, regul=regul, solve=solve, **kwargs).to_torch()
+            for _, _, v in x.iter_f_dim()
+        ]
         return PFMapDense(
             generator=self.generator,
-            data=torch.stack(vs_solve).view(*sJ),
+            data=torch.stack(vs_solve).view(*x.size()),
             layer_collection=x.layer_collection,
         )
 
