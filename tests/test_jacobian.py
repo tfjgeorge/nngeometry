@@ -21,7 +21,13 @@ from nngeometry.object.map import (
 )
 from nngeometry.object.pspace import PMatBlockDiag, PMatDense
 from nngeometry.object.pspace.pblocks import PBlockDense
-from nngeometry.object.vector import FVector, random_fvector, random_pvector
+from nngeometry.object.vector import (
+    FVector,
+    PVector,
+    PVectorBlock,
+    random_fvector,
+    random_pvector,
+)
 
 nonlinear_tasks = [get_conv_gn_task, get_fullyconnect_task, get_conv_task]
 
@@ -99,9 +105,30 @@ def test_factored_jacobian_products(get_task):
     factored = Jacobian(model, loader, function, PFMapBlocks, layer_collection)
 
     torch.testing.assert_close(factored.to_torch(), dense.to_torch())
+    for (i, j, dense_vector), (block_i, block_j, block_vector) in zip(
+        dense.iter_f_dim(), factored.iter_f_dim()
+    ):
+        assert (i, j) == (block_i, block_j)
+        assert isinstance(dense_vector, PVector)
+        assert isinstance(block_vector, PVector)
+        torch.testing.assert_close(dense_vector.to_torch(), dense.to_torch()[i, j])
+        torch.testing.assert_close(block_vector.to_torch(), factored.to_torch()[i, j])
+
     for layer_id in layer_collection.layers:
         factored_block = factored.to_layer_block(layer_id)
         dense_block = dense.to_layer_block(layer_id)
+        for (i, j, dense_vector), (block_i, block_j, block_vector) in zip(
+            dense_block.iter_f_dim(), factored_block.iter_f_dim()
+        ):
+            assert (i, j) == (block_i, block_j)
+            assert isinstance(dense_vector, PVectorBlock)
+            assert isinstance(block_vector, PVectorBlock)
+            torch.testing.assert_close(
+                dense_vector.to_torch(), dense_block.to_torch()[i, j]
+            )
+            torch.testing.assert_close(
+                block_vector.to_torch(), factored_block.to_torch()[i, j]
+            )
         torch.testing.assert_close(factored_block.weight, dense_block.weight)
         if factored_block.layer.has_bias():
             torch.testing.assert_close(factored_block.bias, dense_block.bias)
@@ -145,6 +172,22 @@ def test_factored_jacobian_products(get_task):
     torch.testing.assert_close(
         function_vector.to_torch().mul(factored.jvp(parameter_vector).to_torch()).sum(),
         parameter_vector.to_torch().dot(factored.vjp(function_vector).to_torch()),
+    )
+
+
+def test_pmat_abstract_mmap_uses_pmap_dimension_iterator():
+    _, layer_collection, _, _, _ = get_fullyconnect_task()
+    matrix_data = torch.randn(
+        layer_collection.numel(), layer_collection.numel(), dtype=torch.float64
+    )
+    pfmap_data = torch.randn(2, 3, layer_collection.numel(), dtype=torch.float64)
+    matrix = PMatDense(layer_collection, generator=None, data=matrix_data)
+    pfmap = PFMapDense(layer_collection, data=pfmap_data)
+
+    result = matrix.mmap(pfmap)
+
+    torch.testing.assert_close(
+        result.to_torch(), torch.matmul(pfmap_data, matrix_data.T)
     )
 
 
