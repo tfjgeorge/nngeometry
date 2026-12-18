@@ -14,6 +14,7 @@ from nngeometry.object.pspace import (
     PMatLowRank,
     PMatQuasiDiag,
 )
+from nngeometry.object.pspace.pblocks import PBlockDense
 from nngeometry.object.vector import PVector, random_pvector
 
 
@@ -69,7 +70,7 @@ def test_PMat_pickle():
 
 
 def test_PMat_pickle_EKFAC():
-    loader, lc, parameters, model, function = get_conv_task()
+    loader, lc, parameters, model, function = get_conv_gn_task()
 
     generator = TorchHooksJacobianBackend(
         model=model,
@@ -78,8 +79,18 @@ def test_PMat_pickle_EKFAC():
 
     v = random_pvector(lc)
 
-    PMat = PMatEKFAC(generator=generator, examples=loader, layer_collection=lc)
-    PMat2 = PMatEKFAC(generator=generator, examples=loader, layer_collection=lc)
+    PMat = PMatEKFAC(
+        generator=generator,
+        examples=loader,
+        layer_collection=lc,
+        unsupported_layer_representation=PBlockDense,
+    )
+    PMat2 = PMatEKFAC(
+        generator=generator,
+        examples=loader,
+        layer_collection=lc,
+        unsupported_layer_representation=PBlockDense,
+    )
     PMat2.update_diag(loader)
 
     with open("/tmp/PMat.pkl", "wb") as f:
@@ -106,7 +117,7 @@ def test_PMat_pickle_EKFAC():
 
 
 def test_PVector_pickle():
-    _, _, _, model, _ = get_conv_task()
+    _, _, _, model, _ = get_conv_gn_task()
 
     vec = PVector.from_model(model)
 
