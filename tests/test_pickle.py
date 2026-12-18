@@ -39,7 +39,7 @@ def test_layercollection_eq():
 
 
 def test_PMat_pickle():
-    loader, lc, parameters, model, function = get_conv_gn_task()
+    loader, lc, parameters, model, function = get_conv_task()
 
     generator = TorchHooksJacobianBackend(
         model=model,
@@ -69,7 +69,7 @@ def test_PMat_pickle():
 
 
 def test_PMat_pickle_EKFAC():
-    loader, lc, parameters, model, function = get_conv_gn_task()
+    loader, lc, parameters, model, function = get_conv_task()
 
     generator = TorchHooksJacobianBackend(
         model=model,
@@ -106,7 +106,7 @@ def test_PMat_pickle_EKFAC():
 
 
 def test_PVector_pickle():
-    _, _, _, model, _ = get_conv_gn_task()
+    _, _, _, model, _ = get_conv_task()
 
     vec = PVector.from_model(model)
 
