@@ -67,6 +67,23 @@ def test_ekfac_embedding_kfe_diagonal_transposed():
     torch.testing.assert_close(actual, expected)
 
 
+def test_embedding_diag_repeated_indices():
+    mod = nn.Embedding(num_embeddings=4, embedding_dim=3)
+    layer = EmbeddingLayer(num_embeddings=4, embedding_dim=3)
+    x = torch.tensor([[1, 1, 2], [1, 3, 3]])
+    gy = torch.randn(2, 3, 3)
+    actual = torch.zeros(layer.numel(), dtype=gy.dtype)
+
+    EmbeddingJacobianFactory.diag(actual, mod, layer, x, gy)
+    x_onehot = torch.nn.functional.one_hot(
+        x, num_classes=layer.num_embeddings
+    ).to(gy.dtype)
+    per_example_grads = torch.bmm(x_onehot.transpose(1, 2), gy)
+    expected = per_example_grads.square().sum(dim=0).reshape(-1)
+
+    torch.testing.assert_close(actual, expected)
+
+
 def test_pspace_ekfac_vs_kfac():
     """
     Check that EKFAC matrix is closer to block diag one in the

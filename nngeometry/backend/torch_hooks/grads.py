@@ -502,14 +502,38 @@ def check_embedding_arguments(mod):
 
 class EmbeddingJacobianFactory(FactorableJacobianFactory):
     @classmethod
+    def diag(cls, buffer, mod, layer, x, gy):
+        check_embedding_arguments(mod)
+        bs = x.size(0)
+        indices = x.reshape(bs, -1)
+        grad = gy.reshape(bs, -1, layer.embedding_dim)
+        batch_indices = torch.arange(bs, device=x.device).unsqueeze(1)
+        pair_indices = batch_indices * layer.num_embeddings + indices
+        unique_pairs, inverse = torch.unique(pair_indices, return_inverse=True)
+        grad_by_pair = torch.zeros(
+            unique_pairs.numel(),
+            layer.embedding_dim,
+            dtype=buffer.dtype,
+            device=buffer.device,
+        )
+        grad_by_pair.index_add_(
+            0, inverse.reshape(-1), grad.reshape(-1, layer.embedding_dim)
+        )
+        buffer.view(layer.num_embeddings, layer.embedding_dim).index_add_(
+            0,
+            unique_pairs.remainder(layer.num_embeddings),
+            grad_by_pair.square(),
+        )
+
+    @classmethod
     def flat_grad(cls, buffer, mod, layer, x, gy):
         check_embedding_arguments(mod)
-        x_s = x.size()
-        x_onehot = F.one_hot(x, num_classes=layer.num_embeddings)
-        w_numel = layer.weight.numel()
-        buffer[:, :w_numel].add_(
-            torch.bmm(x_onehot.transpose(1, 2).to(gy.dtype), gy).view(x_s[0], -1)
-        )
+        bs = x.size(0)
+        indices = x.reshape(bs, -1)
+        grad = gy.reshape(bs, -1, layer.embedding_dim)
+        buffer[:, : layer.weight.numel()].view(
+            bs, layer.num_embeddings, layer.embedding_dim
+        ).scatter_add_(1, indices.unsqueeze(-1).expand_as(grad), grad)
 
     @classmethod
     def expand_x(cls, mod, layer, x):
