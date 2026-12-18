@@ -12,12 +12,7 @@ from nngeometry.layercollection import (
     EmbeddingLayer,
     LinearLayer,
 )
-from nngeometry.object.map import (
-    PFMap,
-    PFMapAdjoint,
-    PFMapBlocks,
-    PFMapDense,
-)
+from nngeometry.object.map import PFMap, PFMapAdjoint, PFMapBlocks, PFMapDense
 from nngeometry.object.pspace.pblocks import (
     PBlock,
     PBlockDense,
@@ -55,8 +50,9 @@ class PMatAbstract(ABC):
     def to_torch(self):
         raise NotImplementedError
 
+    @abstractmethod
     def nelement(self):
-        return self.to_torch().nelement()
+        pass
 
     @abstractmethod
     def trace(self):
@@ -329,6 +325,9 @@ class PMatDense(PMatAbstract):
 
     def get_device(self):
         return self.data.device
+
+    def nelement(self):
+        return self.data.nelement()
 
     def mv(self, v):
         v_flat = torch.mv(self.data, v.to_torch())
