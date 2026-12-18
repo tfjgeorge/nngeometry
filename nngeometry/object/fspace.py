@@ -21,6 +21,10 @@ class FMatAbstract(ABC):
             return NotImplemented
 
     @abstractmethod
+    def nelement(self):
+        raise NotImplementedError
+
+    @abstractmethod
     def solveFVec(self, x, regul, solve, **kwargs):
         pass
 
@@ -57,6 +61,9 @@ class FMatDense(FMatAbstract):
             self.data = data
         else:
             self.data = generator.get_gram_matrix(examples, layer_collection)
+
+    def nelement(self):
+        return self.data.numel()
 
     def compute_eigendecomposition(self, impl="eigh"):
         s = self.data.size()

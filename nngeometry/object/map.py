@@ -34,6 +34,10 @@ class PFMap(ABC):
     def batched_jvp(self, pfmap):
         pass
 
+    @abstractmethod
+    def nelement(self):
+        raise NotImplementedError
+
 
 class AdjointMixin:
     @abstractmethod
@@ -66,6 +70,9 @@ class PFMapAdjoint:
     def adjoint(self):
         return self.pfmap
 
+    def nelement(self):
+        return self.pfmap.nelement()
+
 
 class PFMapBlock(ABC):
     """Base type for per-layer PFMap blocks."""
@@ -73,6 +80,10 @@ class PFMapBlock(ABC):
     @abstractmethod
     def to_torch(self):
         pass
+
+    @abstractmethod
+    def nelement(self):
+        raise NotImplementedError
 
 
 class PFMapBlockDense(PFMapBlock):
@@ -147,6 +158,11 @@ class PFMapBlockDense(PFMapBlock):
 
     def to_tuple(self):
         return (self.weight, self.bias) if self.layer.has_bias() else (self.weight,)
+
+    def nelement(self):
+        return self.weight.numel() + (
+            self.bias.numel() if self.layer.has_bias() else 0
+        )
 
     def to_torch(self):
         weight = self.weight.reshape(
@@ -309,6 +325,11 @@ class PFMapBlockFactored(PFMapBlock):
         bias = bias.reshape(*bias.shape[:2], -1)
         return torch.cat([weight, bias], dim=-1)
 
+    def nelement(self):
+        if self._raw:
+            return self.x.numel() + sum(gradient.numel() for gradient in self.gy)
+        return self.activations.numel() + self.output_gradients.numel()
+
     def size(self, dim=None):
         if self._raw:
             output_size, example_size = self.gy.size(0), self.x.size(0)
@@ -442,6 +463,9 @@ class PFMapBlocks(PFMap, AdjointMixin):
         )
         return shape if dim is None else shape[dim]
 
+    def nelement(self):
+        return sum(block.nelement() for block in self.data.values())
+
     def to_layer_block(self, layer_id):
         return self.data[layer_id]
 
@@ -537,6 +561,9 @@ class PFMapDense(PFMap, AdjointMixin):
 
     def to_torch(self):
         return self.data
+
+    def nelement(self):
+        return self.data.numel()
 
     def size(self, dim=None):
         if dim is None:
@@ -648,6 +675,9 @@ class PFMapImplicit(PFMap):
 
     def batched_jvp(self, pfmap):
         raise NotImplementedError()
+
+    def nelement(self):
+        return 0
 
 
 def random_pfmap(layer_collection, output_size, device=None, dtype=torch.float64):

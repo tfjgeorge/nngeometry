@@ -131,6 +131,9 @@ class PVectorBlock:
             else weight
         )
 
+    def nelement(self):
+        return self.weight.numel() + (self.bias.numel() if self.layer.has_bias() else 0)
+
     def __len__(self):
         return 2 if self.layer.has_bias() else 1
 
@@ -493,6 +496,17 @@ class PVector:
         """
         return (self.layer_collection.numel(),)
 
+    def nelement(self):
+        """Return the number of elements in the tensors storing this vector."""
+        if self.vector_repr is not None:
+            return self.vector_repr.numel()
+        if self.dict_repr is not None:
+            return sum(
+                block.weight.numel()
+                + (block.bias.numel() if block.layer.has_bias() else 0)
+                for block in self.dict_repr.values()
+            )
+
 
 class FVector:
     """
@@ -504,6 +518,9 @@ class FVector:
 
     def to_torch(self):
         return self.vector_repr
+
+    def nelement(self):
+        return self.vector_repr.numel()
 
     def __add__(self, other):
         return FVector(self.vector_repr + other.vector_repr)
