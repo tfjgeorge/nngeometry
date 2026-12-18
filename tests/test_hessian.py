@@ -12,7 +12,7 @@ from tasks import (
 from utils import update_model
 
 from nngeometry import FIM, Hessian
-from nngeometry.object.map import random_pfmap
+from nngeometry.object.map import PFMapBlocks, random_pfmap
 from nngeometry.object.pspace import PMatDense, PMatImplicit
 from nngeometry.object.vector import PVector, random_pvector
 from nngeometry.utils import grad
@@ -117,6 +117,7 @@ def test_Hdense_vs_Himplicit():
         x = random_pfmap(lc, (10, 100))
         dense_mmap = H_dense.mmap(x)
         imp_mmap = H_implicit.mmap(x)
+        assert isinstance(imp_mmap, PFMapBlocks)
         for layer_id, layer in lc.layers.items():
             torch.testing.assert_close(
                 dense_mmap.to_layer_block(layer_id).weight,

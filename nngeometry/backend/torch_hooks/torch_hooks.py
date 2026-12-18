@@ -416,6 +416,45 @@ class TorchHooksJacobianBackend(AbstractBackend):
         return grads
 
     @instance_buffer_handles
+    def get_jacobian_factored(self, examples, layer_collection):
+        """Store layer activations and output derivatives without forming Jacobians."""
+        if self.centering:
+            raise NotImplementedError("PFMapBlocks does not support centered Jacobians")
+
+        layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
+
+        self._handles += self._add_hooks(
+            self._hook_savex,
+            self._hook_store_raw_factored_grad,
+            layerid_to_mod,
+            layer_collection,
+        )
+        forward = partial(self._forward, layerid_to_mod.values())
+        loader = self._get_dataloader(examples)
+        n_examples = len(loader.sampler)
+        self._buffer["blocks"] = {}
+        self._buffer["n_examples"] = n_examples
+        self._buffer["start"] = 0
+        self._buffer["i_output"] = 0
+        self._buffer["n_output"] = None
+
+        for batch in self._get_iter_loader(loader):
+            self._buffer["xs"] = {}
+            output, backward = forward(*batch)
+            output = output.sum(dim=0)
+            if self._buffer["n_output"] is None:
+                self._buffer["n_output"] = output.size(-1)
+            elif self._buffer["n_output"] != output.size(-1):
+                raise ValueError("Output dimension changed between minibatches")
+            for self._buffer["i_output"] in range(output.size(-1)):
+                backward(
+                    output[self._buffer["i_output"]],
+                    retain_graph=self._buffer["i_output"] < output.size(-1) - 1,
+                )
+            self._buffer["start"] += batch[0].size(0)
+        return self._buffer["blocks"]
+
+    @instance_buffer_handles
     def get_gram_matrix(self, examples, layer_collection):
         layerid_to_mod = layer_collection.get_layerid_module_map(self.model)
 
@@ -887,6 +926,37 @@ class TorchHooksJacobianBackend(AbstractBackend):
             x,
             gy,
         )
+
+    def _hook_store_raw_factored_grad(self, mod, gy, layer_id, layer_collection):
+        x = self._buffer["xs"][mod]
+        batch_size = x.size(0)
+        if self._buffer["i_output"] == 0:
+            if layer_id not in self._buffer["blocks"]:
+                self._buffer["blocks"][layer_id] = (
+                    torch.empty(
+                        self._buffer["n_examples"],
+                        *x.shape[1:],
+                        dtype=x.dtype,
+                        device=x.device,
+                    ),
+                    torch.empty(
+                        self._buffer["n_output"],
+                        self._buffer["n_examples"],
+                        *gy.shape[1:],
+                        dtype=gy.dtype,
+                        device=gy.device,
+                    ),
+                )
+            self._buffer["blocks"][layer_id][0][
+                self._buffer["start"] : self._buffer["start"] + batch_size
+            ].copy_(x)
+
+        gradients = self._buffer["blocks"][layer_id][1]
+
+        gradients[
+            self._buffer["i_output"],
+            self._buffer["start"] : self._buffer["start"] + batch_size,
+        ].copy_(gy)
 
     def _hook_compute_diag(self, mod, gy, layer_id, layer_collection):
         x = self._buffer["xs"][mod]

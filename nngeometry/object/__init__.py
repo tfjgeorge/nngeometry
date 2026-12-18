@@ -1,5 +1,12 @@
 from .fspace import FMatDense
-from .map import PFMapBlock, PFMapDense, PFMapImplicit
+from .map import (
+    PFMapBlock,
+    PFMapBlockDense,
+    PFMapBlockFactored,
+    PFMapBlocks,
+    PFMapDense,
+    PFMapImplicit,
+)
 from .pspace.pblocks import PBlockDense, PBlockEKFAC, PBlockKFAC, PBlockQuasiDiag
 from .pspace.pspace import (
     PMatBlockDiag,
@@ -22,6 +29,9 @@ __all__ = [
     "FMatDense",
     "PFMapDense",
     "PFMapBlock",
+    "PFMapBlockDense",
+    "PFMapBlockFactored",
+    "PFMapBlocks",
     "PFMapImplicit",
     "PMatBlockDiag",
     "PMatDense",

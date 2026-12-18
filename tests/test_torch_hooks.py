@@ -470,121 +470,116 @@ def test_jacobian_pdense_vs_pushforward():
             )
 
 
-def test_jacobian_pdense():
-    for get_task in nonlinear_tasks:
-        for centering in [True, False]:
-            loader, lc, parameters, model, function = get_task()
-            generator = TorchHooksJacobianBackend(
-                model=model,
-                function=function,
-                centering=centering,
-            )
-            PMat_dense = PMatDense(
-                generator=generator, examples=loader, layer_collection=lc
-            )
-            dw = random_pvector(layer_collection=lc, device=device)
+@pytest.mark.parametrize("get_task", nonlinear_tasks)
+def test_jacobian_pdense(get_task):
+    for centering in [True, False]:
+        loader, lc, parameters, model, function = get_task()
+        generator = TorchHooksJacobianBackend(
+            model=model,
+            function=function,
+            centering=centering,
+        )
+        PMat_dense = PMatDense(
+            generator=generator, examples=loader, layer_collection=lc
+        )
+        dw = random_pvector(layer_collection=lc, device=device)
 
-            # Test get_diag
-            torch.testing.assert_close(
-                torch.diag(PMat_dense.to_torch()), PMat_dense.get_diag()
-            )
+        # Test get_diag
+        torch.testing.assert_close(
+            torch.diag(PMat_dense.to_torch()), PMat_dense.get_diag()
+        )
 
-            # Test frobenius
-            frob_PMat = PMat_dense.norm()
-            frob_direct = (PMat_dense.to_torch() ** 2).sum() ** 0.5
-            check_ratio(frob_direct, frob_PMat)
+        # Test frobenius
+        frob_PMat = PMat_dense.norm()
+        frob_direct = (PMat_dense.to_torch() ** 2).sum() ** 0.5
+        check_ratio(frob_direct, frob_PMat)
 
-            # Test spectral
-            spec_PMat = PMat_dense.norm(2)
-            spec_direct = torch.linalg.eigvalsh(PMat_dense.to_torch()).max()
-            check_ratio(spec_direct, spec_PMat)
+        # Test spectral
+        spec_PMat = PMat_dense.norm(2)
+        spec_direct = torch.linalg.eigvalsh(PMat_dense.to_torch()).max()
+        check_ratio(spec_direct, spec_PMat)
 
-            spec_PMat = PMat_dense.norm(-2)
-            spec_direct = torch.linalg.eigvalsh(PMat_dense.to_torch()).min()
-            torch.testing.assert_close(spec_PMat, spec_direct)
+        spec_PMat = PMat_dense.norm(-2)
+        spec_direct = torch.linalg.eigvalsh(PMat_dense.to_torch()).min()
+        torch.testing.assert_close(spec_PMat, spec_direct)
 
-            with pytest.raises(RuntimeError):
-                PMat_dense.norm(ord="prout")
+        with pytest.raises(RuntimeError):
+            PMat_dense.norm(ord="prout")
 
-            # Test trace
-            trace_PMat = PMat_dense.trace()
-            trace_direct = torch.trace(PMat_dense.to_torch())
-            check_ratio(trace_PMat, trace_direct)
+        # Test trace
+        trace_PMat = PMat_dense.trace()
+        trace_direct = torch.trace(PMat_dense.to_torch())
+        check_ratio(trace_PMat, trace_direct)
 
-            # Test solve
-            # NB: regul is high since the matrix is not full rank
-            regul = 1e-2 * PMat_dense.trace() / PMat_dense.size(0)
-            Mv_torch = torch.mv(PMat_dense.to_torch(), dw.to_torch())
-            Mv_regul = PVector(
-                layer_collection=lc, vector_repr=Mv_torch + regul * dw.to_torch()
-            )
-            dw_solve = PMat_dense.solve(Mv_regul, regul=regul)
-            torch.testing.assert_close(
-                dw.to_torch(),
-                dw_solve.to_torch(),
-            )
+        # Test solve
+        # NB: regul is high since the matrix is not full rank
+        regul = 1e-2 * PMat_dense.trace() / PMat_dense.size(0)
+        Mv_torch = torch.mv(PMat_dense.to_torch(), dw.to_torch())
+        Mv_regul = PVector(
+            layer_collection=lc, vector_repr=Mv_torch + regul * dw.to_torch()
+        )
+        dw_solve = PMat_dense.solve(Mv_regul, regul=regul)
+        torch.testing.assert_close(
+            dw.to_torch(),
+            dw_solve.to_torch(),
+        )
 
-            PMat_dense.compute_eigendecomposition()
-            dw_solve = PMat_dense.solve(
-                Mv_regul, regul=regul, solve="eigendecomposition"
-            )
-            torch.testing.assert_close(
-                dw.to_torch(),
-                dw_solve.to_torch(),
-            )
+        PMat_dense.compute_eigendecomposition()
+        dw_solve = PMat_dense.solve(Mv_regul, regul=regul, solve="eigendecomposition")
+        torch.testing.assert_close(
+            dw.to_torch(),
+            dw_solve.to_torch(),
+        )
 
-            # Test solve with jacobian
-            # TODO improve
-            c = 1.678
-            stacked_mv = torch.stack([c**i * Mv_torch for i in range(6)]).reshape(
-                2, 3, -1
-            )
-            stacked_v = torch.stack([c**i * dw.to_torch() for i in range(6)]).reshape(
-                2, 3, -1
-            )
-            jaco = PFMapDense(
-                generator=generator,
-                data=stacked_mv + regul * stacked_v,
-                layer_collection=lc,
-            )
-            J_back = PMat_dense.solve(jaco, regul=regul)
+        # Test solve with jacobian
+        # TODO improve
+        c = 1.678
+        stacked_mv = torch.stack([c**i * Mv_torch for i in range(6)]).reshape(2, 3, -1)
+        stacked_v = torch.stack([c**i * dw.to_torch() for i in range(6)]).reshape(
+            2, 3, -1
+        )
+        jaco = PFMapDense(
+            generator=generator,
+            data=stacked_mv + regul * stacked_v,
+            layer_collection=lc,
+        )
+        J_back = PMat_dense.solve(jaco, regul=regul)
 
-            torch.testing.assert_close(
-                stacked_v,
-                J_back.to_torch(),
-            )
+        torch.testing.assert_close(
+            stacked_v,
+            J_back.to_torch(),
+        )
 
-            # Test inv
-            print(get_task, regul, PMat_dense.trace(), PMat_dense.size())
-            PMat_inv = PMat_dense.inv(regul=regul)
-            torch.testing.assert_close(
-                dw.to_torch(),
-                PMat_inv.mv(PMat_dense.mv(dw) + regul * dw).to_torch(),
-            )
+        # Test inv
+        PMat_inv = PMat_dense.inv(regul=regul)
+        torch.testing.assert_close(
+            dw.to_torch(),
+            PMat_inv.mv(PMat_dense.mv(dw) + regul * dw).to_torch(),
+        )
 
-            # Test add, sub, rmul
-            loader, lc, parameters, model, function = get_task()
-            generator = TorchHooksJacobianBackend(
-                model=model,
-                function=function,
-                centering=centering,
-            )
-            PMat_dense2 = PMatDense(
-                generator=generator, examples=loader, layer_collection=lc
-            )
+        # Test add, sub, rmul
+        loader, lc, parameters, model, function = get_task()
+        generator = TorchHooksJacobianBackend(
+            model=model,
+            function=function,
+            centering=centering,
+        )
+        PMat_dense2 = PMatDense(
+            generator=generator, examples=loader, layer_collection=lc
+        )
 
-            torch.testing.assert_close(
-                PMat_dense.to_torch() + PMat_dense2.to_torch(),
-                (PMat_dense + PMat_dense2).to_torch(),
-            )
-            torch.testing.assert_close(
-                PMat_dense.to_torch() - PMat_dense2.to_torch(),
-                (PMat_dense - PMat_dense2).to_torch(),
-            )
-            torch.testing.assert_close(
-                1.23 * PMat_dense.to_torch(),
-                (1.23 * PMat_dense).to_torch(),
-            )
+        torch.testing.assert_close(
+            PMat_dense.to_torch() + PMat_dense2.to_torch(),
+            (PMat_dense + PMat_dense2).to_torch(),
+        )
+        torch.testing.assert_close(
+            PMat_dense.to_torch() - PMat_dense2.to_torch(),
+            (PMat_dense - PMat_dense2).to_torch(),
+        )
+        torch.testing.assert_close(
+            1.23 * PMat_dense.to_torch(),
+            (1.23 * PMat_dense).to_torch(),
+        )
 
 
 def test_jacobian_pdiag_vs_pdense():

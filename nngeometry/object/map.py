@@ -4,7 +4,7 @@ import torch
 
 from nngeometry.backend.dummy import DummyGenerator
 from nngeometry.layercollection import AbstractLayer
-from nngeometry.object.vector import FVector, PVector, random_pvector
+from nngeometry.object.vector import FVector, PVector, PVectorBlock, random_pvector
 
 
 class PFMap(ABC):
@@ -67,7 +67,15 @@ class PFMapAdjoint:
         return self.pfmap
 
 
-class PFMapBlock:
+class PFMapBlock(ABC):
+    """Base type for per-layer PFMap blocks."""
+
+    @abstractmethod
+    def to_torch(self):
+        pass
+
+
+class PFMapBlockDense(PFMapBlock):
     """A PFMap block containing one layer's weight and bias components."""
 
     def __init__(self, data, layer):
@@ -149,6 +157,11 @@ class PFMapBlock:
         bias = self.bias.reshape(*self.bias.shape[: -len(self.layer.bias.size)], -1)
         return torch.cat([weight, bias], dim=-1)
 
+    def size(self, dim=None):
+        leading_shape = self.weight.shape[: -len(self.layer.weight.size)]
+        shape = torch.Size((*leading_shape, self.layer.numel()))
+        return shape if dim is None else shape[dim]
+
     def to_torch_homogeneous(self):
         """Return homogeneous layout used by KFAC operations."""
         weight_shape = self.layer.weight.size
@@ -161,8 +174,354 @@ class PFMapBlock:
             else weight
         )
 
-    def __len__(self):
-        return 2 if self.layer.has_bias() else 1
+    def jvp(self, vector_block):
+        """Apply this dense Jacobian block to a parameter-vector block."""
+        return torch.einsum("onp,p->on", self.to_torch(), vector_block.to_torch())
+
+    def vjp(self, vector):
+        """Apply the transpose of this dense Jacobian block."""
+        grad = torch.einsum("on,onp->p", vector.to_torch(), self.to_torch())
+        return PVectorBlock.from_tensor(grad, self.layer)
+
+    def to(self, **kwargs):
+        return PFMapBlockDense(
+            tuple(part.to(**kwargs) for part in self.to_tuple()), self.layer
+        )
+
+    def __rmul__(self, scalar):
+        return PFMapBlockDense(
+            tuple(scalar * part for part in self.to_tuple()), self.layer
+        )
+
+
+class PFMapBlockFactored(PFMapBlock):
+    """Layer Jacobian block stored as aligned activations and output gradients.
+
+    Backend-created blocks retain raw module inputs ``x`` and output gradients
+    ``gy``. Layer factories expand these to aligned activations of shape
+    ``(examples, locations, input_features)`` and output gradients of shape
+    ``(outputs, examples, locations, output_features)`` only when an operation
+    needs the factored layout. Biased layers append a homogeneous column of ones
+    during expansion. Convolution locations use the row-major order of ``unfold``
+    and match the flattened spatial dimensions of output gradients. Transposed
+    parameter matrices use the corresponding reversed factor orientation.
+
+    ``_raw`` distinguishes backend-stored ``(x, gy)`` from blocks that already
+    contain expanded activations and output gradients; transformations can
+    produce the latter representation.
+    """
+
+    def __init__(self, data, layer, mod=None, raw=False):
+        if not isinstance(layer, AbstractLayer):
+            raise TypeError("layer must be an AbstractLayer instance")
+        if len(data) != 2:
+            raise ValueError("Factored layer map requires activations and gradients")
+        self.layer = layer
+        self.mod = mod
+        self._raw = raw
+        if raw:
+            self.x, self.gy = data
+        else:
+            self._activations, self._output_gradients = data
+
+    @property
+    def _factory(self):
+        from nngeometry.backend.torch_hooks.grads import FactoryMap
+
+        return FactoryMap[self.layer.__class__]
+
+    @property
+    def _supports_factored_operations(self):
+        return not self._raw or (
+            self.mod is not None and self._factory._supports_factored_operations
+        )
+
+    @property
+    def activations(self):
+        if self._raw:
+            if not self._supports_factored_operations:
+                raise NotImplementedError(
+                    "This layer does not support factored operations"
+                )
+            return self._factory.expand_x(self.mod, self.layer, self.x)
+        return self._activations
+
+    @property
+    def output_gradients(self):
+        if self._raw:
+            if not self._supports_factored_operations:
+                raise NotImplementedError(
+                    "This layer does not support factored operations"
+                )
+            return torch.stack(
+                [
+                    self._factory.expand_gy(self.mod, self.layer, gradients)
+                    for gradients in self.gy
+                ]
+            )
+        return self._output_gradients
+
+    def _dense_block(self):
+        if not self._raw:
+            return PFMapBlockDense(self.to_tuple(), layer=self.layer)
+        from nngeometry.backend.torch_hooks.grads import FactoryMap
+
+        batch_size = self.x.size(0)
+        dense = self.gy.new_zeros((self.gy.size(0), batch_size, self.layer.numel()))
+        factory = FactoryMap[self.layer.__class__]
+        for output_index in range(self.gy.size(0)):
+            factory.flat_grad(
+                dense[output_index], self.mod, self.layer, self.x, self.gy[output_index]
+            )
+        return PFMapBlockDense.from_tensor(dense, layer=self.layer)
+
+    @property
+    def weight(self):
+        if self._raw and not self._supports_factored_operations:
+            return self._dense_block().weight
+        activations = (
+            self.activations[..., :-1] if self.layer.has_bias() else self.activations
+        )
+        grad = torch.einsum("onsc,nsa->onca", self.output_gradients, activations)
+        if self.layer.transposed:
+            grad = grad.transpose(-1, -2)
+        return grad.reshape(*grad.shape[:2], *self.layer.weight.size)
+
+    @property
+    def bias(self):
+        if not self.layer.has_bias():
+            return None
+        if self._raw and not self._supports_factored_operations:
+            return self._dense_block().bias
+        grad = torch.einsum(
+            "onsc,ns->onc", self.output_gradients, self.activations[..., -1]
+        )
+        return grad.reshape(*grad.shape[:2], *self.layer.bias.size)
+
+    def to_torch(self):
+        if self._raw and not self._supports_factored_operations:
+            return self._dense_block().to_torch()
+        weight = self.weight
+        weight = weight.reshape(*weight.shape[:2], -1)
+        if not self.layer.has_bias():
+            return weight
+        bias = self.bias
+        bias = bias.reshape(*bias.shape[:2], -1)
+        return torch.cat([weight, bias], dim=-1)
+
+    def size(self, dim=None):
+        if self._raw:
+            output_size, example_size = self.gy.size(0), self.x.size(0)
+        else:
+            output_size = self.output_gradients.size(0)
+            example_size = self.activations.size(0)
+        shape = torch.Size((output_size, example_size, self.layer.numel()))
+        return shape if dim is None else shape[dim]
+
+    def to_tuple(self):
+        if self._raw and not self._supports_factored_operations:
+            return self._dense_block().to_tuple()
+        return (self.weight, self.bias) if self.layer.has_bias() else (self.weight,)
+
+    def jvp(self, vector_block):
+        """Apply this factored Jacobian block to a parameter-vector block."""
+        if self._raw and not self._supports_factored_operations:
+            return self._dense_block().jvp(vector_block)
+        weight = vector_block.weight.reshape(self.layer.weight.size[0], -1)
+        if self.layer.transposed:
+            weight = weight.transpose(-1, -2)
+        if self.layer.has_bias():
+            weight = torch.cat([weight, vector_block.bias.reshape(-1, 1)], dim=1)
+        projected = torch.einsum("nsa,ca->nsc", self.activations, weight)
+        return torch.einsum("onsc,nsc->on", self.output_gradients, projected)
+
+    def vjp(self, vector):
+        """Apply the transpose of this factored Jacobian block."""
+        if self._raw and not self._supports_factored_operations:
+            return self._dense_block().vjp(vector)
+        weighted = torch.einsum(
+            "on,onsc->nsc", vector.to_torch(), self.output_gradients
+        )
+        grad = torch.einsum("nsc,nsa->ca", weighted, self.activations)
+        if self.layer.transposed:
+            grad = grad.transpose(-1, -2)
+        if self.layer.has_bias():
+            values = (
+                grad[..., :-1].reshape(*self.layer.weight.size),
+                grad[..., -1].reshape(*self.layer.bias.size),
+            )
+        else:
+            values = (grad.reshape(*self.layer.weight.size),)
+        return PVectorBlock(values, self.layer)
+
+    def to(self, **kwargs):
+        if self._raw:
+            if self.x.dtype in (torch.int32, torch.int64) and "dtype" in kwargs:
+                return PFMapBlockFactored(
+                    (
+                        self.activations.to(**kwargs),
+                        self.output_gradients.to(**kwargs),
+                    ),
+                    self.layer,
+                )
+            data = (self.x.to(**kwargs), self.gy.to(**kwargs))
+        else:
+            data = (
+                self.activations.to(**kwargs),
+                self.output_gradients.to(**kwargs),
+            )
+        return PFMapBlockFactored(data, self.layer, mod=self.mod, raw=self._raw)
+
+    def __rmul__(self, scalar):
+        data = (
+            (self.x, scalar * self.gy)
+            if self._raw
+            else (self.activations, scalar * self.output_gradients)
+        )
+        return PFMapBlockFactored(data, self.layer, mod=self.mod, raw=self._raw)
+
+
+class PFMapBlocks(PFMap, AdjointMixin):
+    """Jacobian map stored as per-layer dense or factored blocks.
+
+    Each layer may independently use a :class:`PFMapBlockDense` or
+    :class:`PFMapBlockFactored` representation.
+    """
+
+    def __init__(self, layer_collection, data=None, generator=None, examples=None):
+        self.generator = generator
+        self.layer_collection = layer_collection
+        if data is None:
+            if generator is None:
+                raise ValueError("One of generator or data must be provided")
+            factors = generator.get_jacobian_factored(examples, layer_collection)
+            module_map = (
+                layer_collection.get_layerid_module_map(generator.model)
+                if hasattr(generator, "model")
+                else {}
+            )
+            data = {
+                layer_id: (
+                    PFMapBlockDense.from_tensor(factors[layer_id], layer)
+                    if isinstance(factors[layer_id], torch.Tensor)
+                    else self._make_factored_block(
+                        factors[layer_id], layer, module_map.get(layer_id)
+                    )
+                )
+                for layer_id, layer in layer_collection.layers.items()
+            }
+        else:
+            data = {
+                layer_id: (
+                    block
+                    if isinstance(block, PFMapBlock)
+                    else PFMapBlockDense(block, layer_collection.layers[layer_id])
+                )
+                for layer_id, block in data.items()
+            }
+        if set(data) != set(layer_collection.layers):
+            raise ValueError("Map blocks must contain every layer exactly once")
+        if any(
+            not isinstance(block, PFMapBlock)
+            for block in data.values()
+        ):
+            raise TypeError("PFMapBlocks data must contain dense or factored blocks")
+        self.data = data
+        self._output_size, self._example_size = next(iter(data.values())).size()[:2]
+
+    @staticmethod
+    def _make_factored_block(factors, layer, mod):
+        block = PFMapBlockFactored(factors, layer, mod=mod, raw=mod is not None)
+        if block._raw and not block._supports_factored_operations:
+            return block._dense_block()
+        return block
+
+    def size(self, dim=None):
+        shape = torch.Size(
+            (self._output_size, self._example_size, self.layer_collection.numel())
+        )
+        return shape if dim is None else shape[dim]
+
+    def to_layer_block(self, layer_id):
+        return self.data[layer_id]
+
+    def to_torch(self):
+        parts = []
+        for layer_id in self.layer_collection.layers:
+            block = self.data[layer_id]
+            parts.append(block.to_torch())
+        return torch.cat(parts, dim=-1)
+
+    def jvp(self, vector):
+        result = None
+        v_blocks = vector.to_dict()
+        for layer_id, block in self.data.items():
+            contribution = block.jvp(v_blocks[layer_id])
+            result = contribution if result is None else result + contribution
+        return FVector(vector_repr=result)
+
+    def vjp(self, vector):
+        result = {}
+        for layer_id, block in self.data.items():
+            result[layer_id] = block.vjp(vector)
+        return PVector(self.layer_collection, dict_repr=result)
+
+    def batched_jvp(self, pfmap):
+        vectors = pfmap.to_torch().reshape(-1, pfmap.size(-1))
+        results = [
+            self.jvp(PVector(self.layer_collection, vector_repr=row)).to_torch()
+            for row in vectors
+        ]
+        from nngeometry.object.fspace import FMatDense
+
+        result = torch.stack(results, dim=-1).reshape(
+            self.size(0), self.size(1), pfmap.size(0), pfmap.size(1)
+        )
+        return FMatDense(
+            self.layer_collection, DummyGenerator(result.device), data=result
+        )
+
+    def batched_vjp(self, pfmap):
+        other = pfmap.to_torch()
+        if other.shape[:2] != self.size()[:2]:
+            raise ValueError("PFMap leading dimensions must match the Jacobian")
+        other = other.reshape(self.size(0) * self.size(1), -1)
+        result = torch.stack(
+            [
+                self.vjp(
+                    FVector(other[:, index].reshape(self.size(0), self.size(1)))
+                ).to_torch()
+                for index in range(other.size(1))
+            ],
+            dim=1,
+        )
+        from nngeometry.object.pspace import PMatDense
+
+        return PMatDense(
+            self.layer_collection, DummyGenerator(result.device), data=result
+        )
+
+    def __rmul__(self, scalar):
+        return PFMapBlocks(
+            self.layer_collection,
+            generator=self.generator,
+            data={layer_id: scalar * block for layer_id, block in self.data.items()},
+        )
+
+    def __mul__(self, scalar):
+        return scalar * self
+
+    def __truediv__(self, scalar):
+        return (1.0 / scalar) * self
+
+    def to(self, **kwargs):
+        return PFMapBlocks(
+            self.layer_collection,
+            generator=self.generator,
+            data={
+                layer_id: block.to(**kwargs) for layer_id, block in self.data.items()
+            },
+        )
 
 
 class PFMapDense(PFMap, AdjointMixin):
@@ -257,7 +616,7 @@ class PFMapDense(PFMap, AdjointMixin):
     def to_layer_block(self, layer_id):
         start = self.layer_collection.p_pos[layer_id]
         layer = self.layer_collection.layers[layer_id]
-        return PFMapBlock.from_tensor(self.data, layer=layer, start=start)
+        return PFMapBlockDense.from_tensor(self.data, layer=layer, start=start)
 
     def to_flat_dict(self):
         flat_dict = {}
@@ -268,19 +627,6 @@ class PFMapDense(PFMap, AdjointMixin):
             if layer.has_bias():
                 flat_dict[layer_id + ".bias"] = block.bias.reshape(-1, *layer.bias.size)
         return flat_dict
-
-    def from_dict(layer_collection, generator, data_dict):
-        parts = []
-        for k in layer_collection.layers.keys():
-            d = data_dict[k]
-            if not isinstance(d, PFMapBlock):
-                d = PFMapBlock(d, layer=layer_collection.layers[k])
-            parts.append(d.to_torch())
-
-        dense_jacobian = torch.cat(parts, dim=2)
-        return PFMapDense(
-            generator=generator, data=dense_jacobian, layer_collection=layer_collection
-        )
 
     def to(self, **kwargs):
         return PFMapDense(

@@ -16,7 +16,7 @@ from tasks import (
 from nngeometry.backend.torch_func_jacobian import TorchFuncJacobianBackend
 from nngeometry.backend.torch_hooks.torch_hooks import TorchHooksJacobianBackend
 from nngeometry.layercollection import LayerCollection
-from nngeometry.object.map import random_pfmap
+from nngeometry.object.map import PFMapBlocks, random_pfmap
 from nngeometry.object.pspace import PMatImplicit
 from nngeometry.object.vector import random_pvector
 
@@ -67,7 +67,10 @@ def test_torch_hooks_vs_torch_func_fim(get_task):
     )
 
     x = random_pfmap(lc, (10, 3))
-    torch.testing.assert_close(F_hook.mmap(x).to_torch(), F_func.mmap(x).to_torch())
+    hook_result = F_hook.mmap(x)
+    func_result = F_func.mmap(x)
+    assert isinstance(func_result, PFMapBlocks)
+    torch.testing.assert_close(hook_result.to_torch(), func_result.to_torch())
     torch.testing.assert_close(F_hook.mapTMmap(x), F_func.mapTMmap(x))
 
 

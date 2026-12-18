@@ -12,7 +12,12 @@ from nngeometry.layercollection import (
     EmbeddingLayer,
     LinearLayer,
 )
-from nngeometry.object.map import PFMap, PFMapAdjoint, PFMapDense
+from nngeometry.object.map import (
+    PFMap,
+    PFMapAdjoint,
+    PFMapBlocks,
+    PFMapDense,
+)
 from nngeometry.object.pspace.pblocks import (
     PBlock,
     PBlockDense,
@@ -147,6 +152,13 @@ class PMatAbstract(ABC):
         raise NotImplementedError
 
     def solvePFMap(self, x, regul, solve, **kwargs):
+        if isinstance(x, PFMapBlocks):
+            dense = PFMapDense(
+                layer_collection=x.layer_collection,
+                generator=x.generator,
+                data=x.to_torch(),
+            )
+            return self.solvePFMap(dense, regul, solve, **kwargs)
         J_dense = x.to_torch()
         sJ = J_dense.size()
         J_dense = J_dense.view(sJ[0] * sJ[1], sJ[2])
@@ -629,6 +641,18 @@ class PMatBlockDiag(PMatAbstract):
             out_dict[layer_id] = self.data[layer_id].mv(values)
         return PVector(layer_collection=layer_collection, dict_repr=out_dict)
 
+    def mmap(self, pfmap):
+        self._operation_hooks()
+        blocks = {
+            layer_id: self.data[layer_id].mmap(pfmap.to_layer_block(layer_id))
+            for layer_id in self.layer_collection.layers
+        }
+        return PFMapBlocks(
+            layer_collection=pfmap.layer_collection,
+            generator=pfmap.generator,
+            data=blocks,
+        )
+
     def solvePVec(self, x, regul=1e-8, solve="solve", **kwargs):
         out_dict = {}
         layer_collection = self.layer_collection.merge(x.layer_collection)
@@ -649,10 +673,10 @@ class PMatBlockDiag(PMatAbstract):
             out_dict[layer_id] = block.solvePFMap(
                 values, regul=regul, solve=solve, **kwargs
             )
-        return PFMapDense.from_dict(
+        return PFMapBlocks(
             layer_collection=layer_collection,
             generator=self.generator,
-            data_dict=out_dict,
+            data=out_dict,
         )
 
     def inv(self, regul=1e-8, **kwargs):

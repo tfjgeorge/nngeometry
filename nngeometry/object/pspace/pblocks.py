@@ -4,7 +4,7 @@ import torch
 
 from nngeometry.layercollection import LayerCollection
 from nngeometry.maths import kronecker
-from nngeometry.object.map import PFMapBlock
+from nngeometry.object.map import PFMapBlockDense, PFMapBlockFactored
 from nngeometry.object.vector import PVectorBlock
 
 
@@ -46,11 +46,18 @@ class PBlock(ABC):
         raise NotImplementedError
 
     def solvePFMap(self, values, regul=1e-8, solve="solve", **kwargs):
+        if isinstance(values, PFMapBlockFactored):
+            values = PFMapBlockDense(values.to_tuple(), layer=self.layer)
         weight_shape = self.layer.weight.size
-        leading_shape = values.weight.shape[: -len(weight_shape)]
-        flattened_weight = values.weight.reshape(-1, *weight_shape)
+        value_block = (
+            values
+            if isinstance(values, PFMapBlockDense)
+            else PFMapBlockDense(values, self.layer)
+        )
+        leading_shape = value_block.weight.shape[: -len(weight_shape)]
+        flattened_weight = value_block.weight.reshape(-1, *weight_shape)
         flattened_bias = (
-            values.bias.reshape(-1, *self.layer.bias.size)
+            value_block.bias.reshape(-1, *self.layer.bias.size)
             if self.layer.has_bias()
             else None
         )
@@ -79,9 +86,44 @@ class PBlock(ABC):
                 [solution.bias for solution in solutions]
             ).reshape(*leading_shape, *solutions[0].bias.shape)
             result = (result_weight, result_bias)
-        return PFMapBlock(result, layer=self.layer)
+        return PFMapBlockDense(result, layer=self.layer)
 
     def mapTMmap(self, values, reduction="sum"):
+        if (
+            isinstance(values, PFMapBlockFactored)
+            and not values._supports_factored_operations
+        ):
+            values = values._dense_block()
+        if isinstance(values, PFMapBlockFactored):
+            outputs, examples = values.output_gradients.shape[:2]
+            quadratic = []
+            for output_index in range(outputs):
+                per_example = []
+                for example_index in range(examples):
+                    grad = torch.einsum(
+                        "sc,sa->ca",
+                        values.output_gradients[output_index, example_index],
+                        values.activations[example_index],
+                    )
+                    if self.layer.transposed:
+                        grad = grad.transpose(-1, -2)
+                    if self.layer.has_bias():
+                        components = (
+                            grad[..., :-1].reshape(*self.layer.weight.size),
+                            grad[..., -1].reshape(*self.layer.bias.size),
+                        )
+                    else:
+                        components = (grad.reshape(*self.layer.weight.size),)
+                    per_example.append(
+                        self.vTMv(PVectorBlock(components, layer=self.layer))
+                    )
+                quadratic.append(torch.stack(per_example))
+            quadratic = torch.stack(quadratic)
+            if reduction == "sum":
+                return quadratic.sum(dim=0)
+            if reduction == "diag":
+                return quadratic
+            raise NotImplementedError
         leading_shape = values.weight.shape[:2]
         flattened_values = [
             value.reshape(-1, *value.shape[2:]) for value in values.to_tuple()
@@ -102,6 +144,18 @@ class PBlock(ABC):
         if reduction == "diag":
             return quadratic
         raise NotImplementedError
+
+    def mmap(self, values):
+        value_tensor = values.to_torch()
+        leading_shape = value_tensor.shape[:-1]
+        flattened_values = value_tensor.reshape(-1, value_tensor.size(-1))
+        transformed = [
+            self.mv(PVectorBlock.from_tensor(value, layer=self.layer)).to_torch()
+            for value in flattened_values
+        ]
+        return PFMapBlockDense.from_tensor(
+            torch.stack(transformed).reshape(*leading_shape, -1), layer=self.layer
+        )
 
     def inv(self, regul=1e-8):
         raise NotImplementedError
@@ -256,6 +310,43 @@ class PBlockKFAC(PBlock):
         values = vector.to_torch_homogeneous()
         result = torch.mm(torch.mm(g, values), a)
         return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
+
+    def mmap(self, values):
+        if (
+            isinstance(values, PFMapBlockFactored)
+            and not values._supports_factored_operations
+        ):
+            values = values._dense_block()
+        if isinstance(values, PFMapBlockFactored):
+            activations = values.activations
+            if self.layer.transposed:
+                activation_factor = self.a.t()
+                gradient_factor = self.g
+            else:
+                activation_factor = self.a
+                gradient_factor = self.g.t()
+            transformed_activations = torch.mm(
+                activations.reshape(-1, activations.size(-1)), activation_factor
+            ).reshape(*activations.shape[:-1], -1)
+            output_gradients = torch.mm(
+                values.output_gradients.reshape(-1, values.output_gradients.size(-1)),
+                gradient_factor,
+            ).reshape(*values.output_gradients.shape[:-1], -1)
+            return PFMapBlockFactored(
+                (transformed_activations, output_gradients), layer=self.layer
+            )
+
+        values_homogeneous = values.to_torch_homogeneous()
+        row_factor, column_factor = (
+            (self.a, self.g) if self.layer.transposed else (self.g, self.a)
+        )
+        result = torch.einsum(
+            "...kl,ck,la->...ca",
+            values_homogeneous,
+            row_factor,
+            column_factor,
+        )
+        return PFMapBlockDense.from_tensor_homogeneous(result, layer=self.layer)
 
     def solvePVec(self, vector, regul=1e-8, solve="default", use_pi=True):
         if solve not in ("default", "solve"):
@@ -453,59 +544,137 @@ class PBlockEKFAC(PBlock):
     def get_diag(self, split_weight_bias=True):
         return torch.diag(self.to_torch(split_weight_bias=split_weight_bias))
 
-    def mv(self, vector):
+    def project_to_kfe(self, vector: PVectorBlock):
         evecs_a, evecs_g = self.evecs
         if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
         values = vector.to_torch_homogeneous()
-        projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
-        diag = self.diag.reshape(projected.size())
-        result = torch.mm(torch.mm(evecs_g, projected * diag), evecs_a.t())
+        return torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
+
+    def project_from_kfe(self, vector):
+        evecs_a, evecs_g = self.evecs
+        if self.layer.transposed:
+            evecs_a, evecs_g = evecs_g, evecs_a
+        result = torch.mm(torch.mm(evecs_g, vector), evecs_a.t())
         return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
 
-    def vTMv(self, vector):
+    def project_to_kfe_pfmapblockdense(self, values: PFMapBlockDense):
         evecs_a, evecs_g = self.evecs
         if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
-        values = vector.to_torch_homogeneous()
-        projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
+        values_homogeneous = values.to_torch_homogeneous()
+        return torch.einsum(
+            "...kl,ka,lb->...ab", values_homogeneous, evecs_g, evecs_a
+        )
+
+    def project_from_kfe_pfmapblockdense(self, values):
+        evecs_a, evecs_g = self.evecs
+        if self.layer.transposed:
+            evecs_a, evecs_g = evecs_g, evecs_a
+        result = torch.einsum("...ab,ka,lb->...kl", values, evecs_g, evecs_a)
+        return PFMapBlockDense.from_tensor_homogeneous(result, layer=self.layer)
+
+    def project_to_kfe_pfmapblockfactored(self, values: PFMapBlockFactored):
+        evecs_a, evecs_g = self.evecs
+        activations = values.activations
+        output_gradients = values.output_gradients
+        projected_activations = torch.mm(
+            activations.reshape(-1, activations.size(-1)), evecs_a
+        ).reshape(*activations.shape[:-1], -1)
+        projected_gradients = torch.mm(
+            output_gradients.reshape(-1, output_gradients.size(-1)), evecs_g
+        ).reshape(*output_gradients.shape[:-1], -1)
+        return projected_activations, projected_gradients
+
+    def mv(self, vector):
+        projected = self.project_to_kfe(vector)
+        diag = self.diag.reshape(projected.size())
+        return self.project_from_kfe(projected * diag)
+
+    def mmap(self, values):
+        if (
+            isinstance(values, PFMapBlockFactored)
+            and not values._supports_factored_operations
+        ):
+            values = values._dense_block()
+        if isinstance(values, PFMapBlockDense):
+            projected = self.project_to_kfe_pfmapblockdense(values)
+            projected = projected * self.diag.reshape(projected.shape[-2:])
+            return self.project_from_kfe_pfmapblockdense(projected)
+
+        elif isinstance(values, PFMapBlockFactored):
+            projected = self.project_to_kfe_pfmapblockfactored(values)
+            evecs_a, evecs_g = self.evecs
+            if self.layer.transposed:
+                diag = self.diag.reshape(evecs_a.size(1), evecs_g.size(1)).t()
+            else:
+                diag = self.diag.reshape(evecs_g.size(1), evecs_a.size(1))
+            projected_activations, projected_gradients = projected
+            projected = torch.einsum(
+                "onsg,nsa,ga->onga",
+                projected_gradients,
+                projected_activations,
+                diag,
+            )
+            if self.layer.transposed:
+                projected = projected.transpose(-1, -2)
+            return self.project_from_kfe_pfmapblockdense(projected)
+
+        else:
+            raise NotImplementedError
+
+    def vTMv(self, vector):
+        projected = self.project_to_kfe(vector)
         return torch.sum(projected.square() * self.diag.reshape(projected.size()))
 
     def solvePVec(self, vector, regul=1e-8, solve="default"):
         if solve not in ("default", "lstsq"):
             raise NotImplementedError
-        evecs_a, evecs_g = self.evecs
-        if self.layer.transposed:
-            evecs_a, evecs_g = evecs_g, evecs_a
-        values = vector.to_torch_homogeneous()
-        projected = torch.mm(torch.mm(evecs_g.t(), values), evecs_a)
+        projected = self.project_to_kfe(vector)
         diag = self.diag.reshape(projected.size())
         if solve == "default":
             projected = projected / (diag + regul)
         else:
             projected = torch.where(diag <= regul, 0, projected / diag)
-        result = torch.mm(torch.mm(evecs_g, projected), evecs_a.t())
-        return PVectorBlock.from_tensor_homogeneous(result, layer=self.layer)
+        return self.project_from_kfe(projected)
 
     def solvePFMap(self, values, regul=1e-8, solve="default"):
         if solve not in ("default", "lstsq"):
             raise NotImplementedError
-        evecs_a, evecs_g = self.evecs
-        if self.layer.transposed:
-            evecs_a, evecs_g = evecs_g, evecs_a
-        values_homogeneous = values.to_torch_homogeneous()
-        projected = torch.einsum(
-            "...kl,ka,lb->...ab", values_homogeneous, evecs_g, evecs_a
-        )
+        if (
+            isinstance(values, PFMapBlockFactored)
+            and not values._supports_factored_operations
+        ):
+            values = values._dense_block()
+        if isinstance(values, PFMapBlockFactored):
+            projected = self.project_to_kfe_pfmapblockfactored(values)
+            evecs_a, evecs_g = self.evecs
+            if self.layer.transposed:
+                diag = self.diag.reshape(evecs_a.size(1), evecs_g.size(1)).t()
+            else:
+                diag = self.diag.reshape(evecs_g.size(1), evecs_a.size(1))
+            if solve == "default":
+                scale = 1 / (diag + regul)
+            else:
+                scale = torch.where(diag <= regul, 0, 1 / diag)
+            projected_activations, projected_gradients = projected
+            projected = torch.einsum(
+                "onsg,nsa,ga->onga",
+                projected_gradients,
+                projected_activations,
+                scale,
+            )
+            if self.layer.transposed:
+                projected = projected.transpose(-1, -2)
+            return self.project_from_kfe_pfmapblockdense(projected)
+
+        projected = self.project_to_kfe_pfmapblockdense(values)
         diag = self.diag.reshape(*([1] * (projected.ndim - 2)), *projected.shape[-2:])
         if solve == "default":
             projected = projected / (diag + regul)
         else:
             projected = torch.where(diag <= regul, 0, projected / diag)
-        result = torch.einsum(
-            "...ab,ka,lb->...kl", projected, evecs_g, evecs_a
-        )
-        return PFMapBlock.from_tensor_homogeneous(result, layer=self.layer)
+        return self.project_from_kfe_pfmapblockdense(projected)
 
     def pow(self, power, regul=1e-8, impl="default"):
         if impl == "default":
@@ -517,16 +686,32 @@ class PBlockEKFAC(PBlock):
         return PBlockEKFAC((self.evecs, diag), layer=self.layer)
 
     def mapTMmap(self, values, reduction="sum"):
-        evecs_a, evecs_g = self.evecs
-        if self.layer.transposed:
-            evecs_a, evecs_g = evecs_g, evecs_a
-        values_homogeneous = values.to_torch_homogeneous()
-        projected = torch.einsum(
-            "...kl,ka,lb->...ab", values_homogeneous, evecs_g, evecs_a
-        )
+        if isinstance(values, PFMapBlockFactored):
+            if not values._supports_factored_operations:
+                values = values._dense_block()
+            else:
+                projected_activations, projected_gradients = (
+                    self.project_to_kfe_pfmapblockfactored(values)
+                )
+                projected = torch.einsum(
+                    "onsg,nsa->onga", projected_gradients, projected_activations
+                )
+                if self.layer.transposed:
+                    projected = projected.transpose(-1, -2)
+                projected = projected.square() * self.diag.reshape(
+                    projected.shape[-2:]
+                )
+                quadratic = projected.sum(dim=(-2, -1))
+                if reduction == "sum":
+                    return quadratic.sum(dim=0)
+                if reduction == "diag":
+                    return quadratic
+                raise NotImplementedError
+        projected = self.project_to_kfe_pfmapblockdense(values)
+        leading_shape = projected.shape[:-2]
         projected = projected.reshape(-1, self.diag.numel()).square()
         quadratic = torch.mv(projected, self.diag.reshape(-1)).reshape(
-            *values_homogeneous.shape[:-2]
+            *leading_shape
         )
         if reduction == "sum":
             return quadratic.sum(dim=0)
