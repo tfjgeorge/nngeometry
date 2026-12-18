@@ -584,24 +584,10 @@ class TorchHooksJacobianBackend(AbstractBackend):
         n_examples = len(loader.sampler)
         self._buffer["diags"] = dict()
         self._buffer["kfe"] = kfe
-        for layer_id, layer in layer_collection.layers.items():
-            layer_class = layer.__class__.__name__
-            if layer_class == "LinearLayer":
-                sG = layer.out_features
-                sA = layer.in_features
-            elif layer_class == "Conv2dLayer":
-                sG = layer.out_channels
-                sA = layer.in_channels * layer.kernel_size[0] * layer.kernel_size[1]
-            elif layer_class == "Conv1dLayer":
-                sG = layer.out_channels
-                sA = layer.in_channels * layer.kernel_size[0]
-            elif layer_class == "EmbeddingLayer":
-                sG = layer.embedding_dim
-                sA = layer.num_embeddings
-            if layer.has_bias():
-                sA += 1
+        for layer_id in layer_collection.layers:
+            evecs_a, evecs_g = kfe[layer_id]
             self._buffer["diags"][layer_id] = torch.zeros(
-                (sG * sA), device=device, dtype=dtype
+                (evecs_a.size(1) * evecs_g.size(1)), device=device, dtype=dtype
             )
 
         for d in self._get_iter_loader(loader):
