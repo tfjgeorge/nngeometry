@@ -2,7 +2,7 @@ from functools import partial
 
 import torch
 
-from nngeometry.object.map import PFMapDense
+from nngeometry.object.map import PFMapBlocks
 from nngeometry.object.vector import PVector
 
 from ._backend import AbstractBackend
@@ -197,6 +197,4 @@ class TorchFuncHessianBackend(AbstractBackend):
                     b_hvp_dict[layer_id + ".weight"].view(so, sb, -1),
                 )
 
-        return PFMapDense.from_dict(
-            generator=None, data_dict=output_dict, layer_collection=layer_collection
-        )
+        return PFMapBlocks(layer_collection=layer_collection, data=output_dict)

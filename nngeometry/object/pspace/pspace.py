@@ -682,10 +682,10 @@ class PMatBlockDiag(PMatAbstract):
             out_dict[layer_id] = block.solvePFMap(
                 values, regul=regul, solve=solve, **kwargs
             )
-        return PFMapDense.from_dict(
+        return PFMapBlocks(
             layer_collection=layer_collection,
             generator=self.generator,
-            data_dict=out_dict,
+            data=out_dict,
         )
 
     def inv(self, regul=1e-8, **kwargs):
