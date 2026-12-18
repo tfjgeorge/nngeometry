@@ -77,7 +77,7 @@ class PMatAbstract(ABC):
     def mv(self, v):
         raise NotImplementedError
 
-    def mmap(self, pfmap):
+    def mmap(self, pfmap: PFMap):
         """
         Performs multiplication between PMat and PFMap
 
@@ -1312,15 +1312,13 @@ class PMatEye(PMatAbstract):
     def solvePVec(self, v, regul=1e-8, solve="default"):
         if solve != "default":
             raise NotImplementedError
-        solution = v.to_torch() / (self.scaling + regul)
-        return PVector(layer_collection=v.layer_collection, vector_repr=solution)
+        return (self.scaling + regul) ** -1 * v
 
     def nelement(self):
         return self.scaling.numel()
 
     def vTMv(self, v):
-        v_flat = v.to_torch()
-        return self.scaling * torch.dot(v_flat, v_flat)
+        return self.scaling * v.dot(v)
 
     def norm(self, ord=None):
         if ord is None or ord == "fro":
@@ -1333,8 +1331,10 @@ class PMatEye(PMatAbstract):
             raise RuntimeError(f"ord {ord} not supported")
 
     def mv(self, v):
-        v_flat = v.to_torch() * self.scaling
-        return PVector(v.layer_collection, vector_repr=v_flat)
+        return self.scaling * v
+
+    def mmap(self, pfmap):
+        return self.scaling * pfmap
 
     def trace(self):
         return self.scaling * self.size(0)
