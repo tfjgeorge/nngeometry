@@ -4,7 +4,7 @@ import torch
 
 from nngeometry.backend.dummy import DummyGenerator
 from nngeometry.layercollection import AbstractLayer
-from nngeometry.object.vector import FVector, PVector, PVectorBlock, PVectorBlock, random_pvector
+from nngeometry.object.vector import FVector, PVector, PVectorBlock, random_pvector
 
 
 class PFMap(ABC):
@@ -164,11 +164,6 @@ class PFMapBlockDense(PFMapBlock):
             return weight
         bias = self.bias.reshape(*self.bias.shape[: -len(self.layer.bias.size)], -1)
         return torch.cat([weight, bias], dim=-1)
-
-    def size(self, dim=None):
-        leading_shape = self.weight.shape[: -len(self.layer.weight.size)]
-        shape = torch.Size((*leading_shape, self.layer.numel()))
-        return shape if dim is None else shape[dim]
 
     def size(self, dim=None):
         leading_shape = self.weight.shape[: -len(self.layer.weight.size)]
