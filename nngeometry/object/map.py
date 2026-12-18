@@ -67,7 +67,15 @@ class PFMapAdjoint:
         return self.pfmap
 
 
-class PFMapBlockDense:
+class PFMapBlock(ABC):
+    """Base type for per-layer PFMap blocks."""
+
+    @abstractmethod
+    def to_torch(self):
+        pass
+
+
+class PFMapBlockDense(PFMapBlock):
     """A PFMap block containing one layer's weight and bias components."""
 
     def __init__(self, data, layer):
@@ -186,7 +194,7 @@ class PFMapBlockDense:
         )
 
 
-class PFMapBlockFactored:
+class PFMapBlockFactored(PFMapBlock):
     """Layer Jacobian block stored as aligned activations and output gradients.
 
     Backend-created blocks retain raw module inputs ``x`` and output gradients
@@ -406,7 +414,7 @@ class PFMapBlocks(PFMap, AdjointMixin):
             data = {
                 layer_id: (
                     block
-                    if isinstance(block, (PFMapBlockDense, PFMapBlockFactored))
+                    if isinstance(block, PFMapBlock)
                     else PFMapBlockDense(block, layer_collection.layers[layer_id])
                 )
                 for layer_id, block in data.items()
@@ -414,7 +422,7 @@ class PFMapBlocks(PFMap, AdjointMixin):
         if set(data) != set(layer_collection.layers):
             raise ValueError("Map blocks must contain every layer exactly once")
         if any(
-            not isinstance(block, (PFMapBlockDense, PFMapBlockFactored))
+            not isinstance(block, PFMapBlock)
             for block in data.values()
         ):
             raise TypeError("PFMapBlocks data must contain dense or factored blocks")
@@ -632,7 +640,7 @@ class PFMapDense(PFMap, AdjointMixin):
         parts = []
         for layer_id in layer_collection.layers:
             block = data_dict[layer_id]
-            if not isinstance(block, PFMapBlockDense):
+            if not isinstance(block, PFMapBlock):
                 block = PFMapBlockDense(block, layer_collection.layers[layer_id])
             parts.append(block.to_torch())
         return PFMapDense(

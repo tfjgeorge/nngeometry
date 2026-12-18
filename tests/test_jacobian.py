@@ -99,6 +99,12 @@ def test_factored_jacobian_products(get_task):
     factored = Jacobian(model, loader, function, PFMapBlocks, layer_collection)
 
     torch.testing.assert_close(factored.to_torch(), dense.to_torch())
+    dense_from_blocks = PFMapDense.from_dict(
+        layer_collection=layer_collection,
+        generator=factored.generator,
+        data_dict=factored.data,
+    )
+    torch.testing.assert_close(dense_from_blocks.to_torch(), dense.to_torch())
     for layer_id in layer_collection.layers:
         factored_block = factored.to_layer_block(layer_id)
         dense_block = dense.to_layer_block(layer_id)

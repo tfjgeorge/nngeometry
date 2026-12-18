@@ -1,5 +1,6 @@
 from .fspace import FMatDense
 from .map import (
+    PFMapBlock,
     PFMapBlockDense,
     PFMapBlockFactored,
     PFMapBlocks,
@@ -27,6 +28,7 @@ __all__ = [
     "PVectorBlock",
     "FMatDense",
     "PFMapDense",
+    "PFMapBlock",
     "PFMapBlockDense",
     "PFMapBlockFactored",
     "PFMapBlocks",
