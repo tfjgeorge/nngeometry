@@ -14,6 +14,7 @@ from nngeometry.backend import TorchHooksJacobianBackend
 from nngeometry.layercollection import LayerCollection, LinearLayer
 from nngeometry.object import (
     PBlockDense,
+    PBlockDiag,
     PBlockEKFAC,
     PBlockKFAC,
     PBlockQuasiDiag,
@@ -27,7 +28,7 @@ from nngeometry.object import (
     PMatQuasiDiag,
 )
 from nngeometry.object.map import PFMapBlockFactored, random_pfmap
-from nngeometry.object.vector import PVectorBlock, random_pvector
+from nngeometry.object.vector import random_pvector
 
 nonlinear_tasks = [get_conv_gn_task, get_fullyconnect_task, get_conv_task]
 
@@ -151,6 +152,58 @@ def test_blockdiag_arithmetic_preserves_block_representation():
         torch.testing.assert_close(added.to_torch(), 2 * dense)
         torch.testing.assert_close(subtracted.to_torch(), torch.zeros_like(dense))
         torch.testing.assert_close(scaled.to_torch(), 2 * dense)
+
+
+def test_blockdiag_diagonal_blocks_match_pmatdiag():
+    loader, lc, _, model, function = get_conv_gn_task()
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    block_types = {
+        layer_id: (PBlockDiag if index % 2 == 0 else PBlockDense)
+        for index, layer_id in enumerate(lc.layers)
+    }
+    mixed = PMatBlockDiag(
+        generator=generator,
+        examples=loader,
+        layer_collection=lc,
+        block_types=block_types,
+    )
+    diagonal = PMatBlockDiag(
+        generator=generator,
+        examples=loader,
+        layer_collection=lc,
+        block_types={layer_id: PBlockDiag for layer_id in lc.layers},
+    )
+    reference = PMatDiag(generator=generator, examples=loader, layer_collection=lc)
+
+    assert any(isinstance(block, PBlockDiag) for block in mixed.data.values())
+    assert any(isinstance(block, PBlockDense) for block in mixed.data.values())
+    torch.testing.assert_close(diagonal.to_torch(), reference.to_torch())
+    torch.testing.assert_close(diagonal.get_diag(), reference.get_diag())
+    torch.testing.assert_close(mixed.get_diag(), reference.get_diag())
+    with pytest.raises(NotImplementedError):
+        mixed.mm(diagonal)
+    with pytest.raises(NotImplementedError):
+        diagonal.mm(mixed)
+
+    vector = random_pvector(layer_collection=lc)
+    torch.testing.assert_close(
+        diagonal.mv(vector).to_torch(), reference.mv(vector).to_torch()
+    )
+    torch.testing.assert_close(diagonal.vTMv(vector), reference.vTMv(vector))
+    torch.testing.assert_close(diagonal.trace(), reference.trace())
+    torch.testing.assert_close(diagonal.norm(ord="fro"), reference.norm(ord="fro"))
+
+    pinv = diagonal.pinv(atol=1e-6)
+    assert all(isinstance(block, PBlockDiag) for block in pinv.data.values())
+    torch.testing.assert_close(
+        pinv.to_torch(), torch.linalg.pinv(diagonal.to_torch(), atol=1e-6)
+    )
+
+    regul = 1e-5
+    torch.testing.assert_close(
+        diagonal.solvePVec(diagonal.mv(vector), regul=regul).to_torch(),
+        reference.solvePVec(reference.mv(vector), regul=regul).to_torch(),
+    )
 
 
 def test_blockdiag_dense_operations():

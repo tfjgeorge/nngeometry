@@ -21,6 +21,7 @@ from nngeometry.object.map import (
 from nngeometry.object.pspace.pblocks import (
     PBlock,
     PBlockDense,
+    PBlockDiag,
     PBlockEKFAC,
     PBlockKFAC,
     PBlockQuasiDiag,
@@ -775,15 +776,9 @@ class PMatBlockDiag(PMatAbstract):
         return result
 
     def pinv(self, atol=1e-8):
-        data = {}
-        for layer_id, block in self.data.items():
-            if isinstance(block, PBlockEKFAC):
-                data[layer_id] = block.pow(-1, regul=atol, impl="lstsq")
-            else:
-                data[layer_id] = PBlockDense(
-                    torch.linalg.pinv(block.to_torch(), atol=atol),
-                    layer=self.layer_collection.layers[layer_id],
-                )
+        data = {
+            layer_id: block.pinv(atol=atol) for layer_id, block in self.data.items()
+        }
         return PMatBlockDiag(
             generator=self.generator, data=data, layer_collection=self.layer_collection
         )
@@ -817,15 +812,7 @@ class PMatBlockDiag(PMatAbstract):
 
     def mm(self, other):
         data = {
-            layer_id: (
-                block.mm(other.data[layer_id])
-                if isinstance(block, PBlockKFAC)
-                and isinstance(other.data[layer_id], PBlockKFAC)
-                else PBlockDense(
-                    torch.mm(block.to_torch(), other.data[layer_id].to_torch()),
-                    layer=self.layer_collection.layers[layer_id],
-                )
-            )
+            layer_id: block.mm(other.data[layer_id])
             for layer_id, block in self.data.items()
         }
         return PMatBlockDiag(
