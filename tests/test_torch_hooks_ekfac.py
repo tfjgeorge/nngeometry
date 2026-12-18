@@ -16,7 +16,6 @@ from nngeometry.backend.torch_hooks.grads import EmbeddingJacobianFactory
 from nngeometry.layercollection import EmbeddingLayer
 from nngeometry.object.map import (
     PFMapBlockDense,
-    PFMapBlockFactored,
     PFMapBlocks,
     PFMapDense,
 )
@@ -29,6 +28,22 @@ from nngeometry.object.vector import random_pvector
 def make_test_deterministic():
     torch.manual_seed(1234)
     yield
+
+
+def _eigh_eigendecomposition(matrix):
+    return torch.linalg.eigh(matrix)
+
+
+def _svd_eigendecomposition(matrix):
+    left, singular_values, _ = torch.linalg.svd(matrix)
+    return singular_values, left
+
+
+def _svd_lowrank_eigendecomposition(matrix):
+    left, singular_values, _ = torch.svd_lowrank(
+        matrix, q=min(2, min(matrix.shape))
+    )
+    return singular_values, left
 
 
 def test_ekfac_embedding_kfe_diagonal_transposed():
@@ -90,7 +105,15 @@ def test_pspace_ekfac_vs_kfac():
 
 
 @pytest.mark.filterwarnings("ignore:It is required")
-def test_pspace_ekfac_vs_direct():
+@pytest.mark.parametrize(
+    ("eigendecomposition_name", "eigendecomposition"),
+    [
+        ("eigh", _eigh_eigendecomposition),
+        ("svd", _svd_eigendecomposition),
+        ("svd_lowrank", _svd_lowrank_eigendecomposition),
+    ],
+)
+def test_pspace_ekfac_vs_direct(eigendecomposition_name, eigendecomposition):
     """
     Check EKFAC basic operations against direct computation using
     to_torch
@@ -106,7 +129,12 @@ def test_pspace_ekfac_vs_direct():
 
         generator = TorchHooksJacobianBackend(model=model, function=function)
 
-        M_ekfac = PMatEKFAC(generator=generator, examples=loader, layer_collection=lc)
+        M_ekfac = PMatEKFAC(
+            generator=generator,
+            examples=loader,
+            layer_collection=lc,
+            eigendecomposition=eigendecomposition,
+        )
         assert isinstance(M_ekfac, PMatBlockDiag)
         assert all(isinstance(block, PBlockEKFAC) for block in M_ekfac.data.values())
         v = random_pvector(lc, device=device, dtype=torch.double)
@@ -115,7 +143,17 @@ def test_pspace_ekfac_vs_direct():
             projected = block.project_to_kfe(vector_block)
             assert isinstance(projected, torch.Tensor)
             round_trip = block.project_from_kfe(projected)
-            torch.testing.assert_close(round_trip.to_torch(), vector_block.to_torch())
+            if eigendecomposition_name == "svd_lowrank":
+                torch.testing.assert_close(
+                    block.project_to_kfe(round_trip), projected
+                )
+                assert block.diag.numel() == (
+                    block.evecs[0].size(1) * block.evecs[1].size(1)
+                )
+            else:
+                torch.testing.assert_close(
+                    round_trip.to_torch(), vector_block.to_torch()
+                )
             layer = block.layer
             row_size = layer.weight.numel() // layer.weight.size[0]
             homogeneous_shape = (
@@ -130,9 +168,14 @@ def test_pspace_ekfac_vs_direct():
             )
             projected_map = block.project_to_kfe_pfmapblockdense(map_block)
             round_trip_map = block.project_from_kfe_pfmapblockdense(projected_map)
-            torch.testing.assert_close(
-                round_trip_map.to_torch(), map_block.to_torch()
-            )
+            if eigendecomposition_name != "svd_lowrank":
+                torch.testing.assert_close(
+                    round_trip_map.to_torch(), map_block.to_torch()
+                )
+            else:
+                torch.testing.assert_close(
+                    block.project_to_kfe_pfmapblockdense(round_trip_map), projected_map
+                )
 
         # the second time we will have called update_diag
         for i in range(2):
@@ -150,9 +193,12 @@ def test_pspace_ekfac_vs_direct():
             check_ratio(trace_direct, trace_ekfac)
 
             # Test norm
-            for ord in ["fro", 2, -2]:
-                norm_direct = torch.linalg.norm(M_ekfac_torch, ord=ord)
-                norm_ekfac = M_ekfac.norm(ord=ord)
+            norm_orders = ["fro", 2]
+            if eigendecomposition_name != "svd_lowrank":
+                norm_orders.append(-2)
+            for norm_order in norm_orders:
+                norm_direct = torch.linalg.norm(M_ekfac_torch, ord=norm_order)
+                norm_ekfac = M_ekfac.norm(ord=norm_order)
                 torch.testing.assert_close(norm_ekfac, norm_direct)
 
             with pytest.raises(RuntimeError):
@@ -177,9 +223,10 @@ def test_pspace_ekfac_vs_direct():
 
             # Test inverse
             regul = 1e-6
-            M_inv = M_ekfac.inv(regul=regul)
-            v_back = M_inv.mv(mv_ekfac + regul * v)
-            torch.testing.assert_close(v.to_torch(), v_back.to_torch())
+            if eigendecomposition_name != "svd_lowrank":
+                M_inv = M_ekfac.inv(regul=regul)
+                v_back = M_inv.mv(mv_ekfac + regul * v)
+                torch.testing.assert_close(v.to_torch(), v_back.to_torch())
 
             # Test pinv
             M_inv = M_ekfac.pinv(atol=regul)
@@ -189,8 +236,9 @@ def test_pspace_ekfac_vs_direct():
             )
 
             # Test solve with vector
-            v_back = M_ekfac.solve(mv_ekfac + regul * v, regul=regul)
-            torch.testing.assert_close(v.to_torch(), v_back.to_torch())
+            if eigendecomposition_name != "svd_lowrank":
+                v_back = M_ekfac.solve(mv_ekfac + regul * v, regul=regul)
+                torch.testing.assert_close(v.to_torch(), v_back.to_torch())
 
             # Test solve with jacobian
             # TODO imp
@@ -217,11 +265,12 @@ def test_pspace_ekfac_vs_direct():
                 M_ekfac.mapTMmap(jaco, reduction="sum"), mapTMmap_direct.sum(dim=0)
             )
 
-            J_back = M_ekfac.solve(jaco, regul=regul)
-            torch.testing.assert_close(
-                stacked_v,
-                J_back.to_torch(),
-            )
+            if eigendecomposition_name != "svd_lowrank":
+                J_back = M_ekfac.solve(jaco, regul=regul)
+                torch.testing.assert_close(
+                    stacked_v,
+                    J_back.to_torch(),
+                )
 
             # Test solve lstsq with jacobian, against torch.linalg.lstsq
             # on the dense matrix

@@ -96,7 +96,7 @@ class FactorableJacobianFactory(JacobianFactory):
             buffer.add_(grad_kfe.reshape(-1))
         else:
             grad_kfe = torch.bmm(
-                gy_kfe.view(*gy.size()).transpose(1, 2),
+                gy_kfe.view(bs, spatial_locations, evecs_g.size(1)).transpose(1, 2),
                 x_kfe.view(bs, spatial_locations, -1),
             )
             if layer.transposed:
