@@ -186,6 +186,11 @@ def test_blockdiag_diagonal_blocks_match_pmatdiag():
 
     assert any(isinstance(block, PBlockDiag) for block in mixed.data.values())
     assert any(isinstance(block, PBlockDense) for block in mixed.data.values())
+    for block in diagonal.data.values():
+        for order in (2, -2):
+            torch.testing.assert_close(
+                block.norm(ord=order), torch.linalg.norm(block.to_torch(), ord=order)
+            )
     torch.testing.assert_close(diagonal.to_torch(), reference.to_torch())
     torch.testing.assert_close(diagonal.get_diag(), reference.get_diag())
     torch.testing.assert_close(mixed.get_diag(), reference.get_diag())
@@ -209,6 +214,26 @@ def test_blockdiag_diagonal_blocks_match_pmatdiag():
     )
 
     regul = 1e-5
+    inverse = diagonal.inv(regul=regul)
+    powered = diagonal.pow(2, regul=regul)
+    added = diagonal + diagonal
+    subtracted = diagonal - diagonal
+    scaled = 2 * diagonal
+    for result in (inverse, powered, added, subtracted, scaled):
+        assert all(isinstance(block, PBlockDiag) for block in result.data.values())
+    torch.testing.assert_close(
+        inverse.to_torch(),
+        torch.diag(1 / (diagonal.get_diag() + regul)),
+    )
+    torch.testing.assert_close(
+        powered.to_torch(), torch.diag((diagonal.get_diag() + regul) ** 2)
+    )
+    torch.testing.assert_close(added.to_torch(), 2 * diagonal.to_torch())
+    torch.testing.assert_close(
+        subtracted.to_torch(), torch.zeros_like(diagonal.to_torch())
+    )
+    torch.testing.assert_close(scaled.to_torch(), 2 * diagonal.to_torch())
+
     torch.testing.assert_close(
         diagonal.solvePVec(diagonal.mv(vector), regul=regul).to_torch(),
         reference.solvePVec(reference.mv(vector), regul=regul).to_torch(),
