@@ -53,6 +53,13 @@ def test_pmateye():
             data=stacked_mv + regul * stacked_v,
             layer_collection=lc,
         )
+        mmap_scaling = torch.tensor(2.5, dtype=torch.float32)
+        mmap_result = PMatEye(layer_collection=lc, scaling=mmap_scaling).mmap(jaco)
+        assert isinstance(mmap_result, PFMapDense)
+        assert mmap_result.layer_collection is lc
+        assert mmap_result.size() == jaco.size()
+        torch.testing.assert_close(mmap_result.to_torch(), mmap_scaling * jaco.to_torch())
+
         J_back = pmat_eye.solve(jaco, regul=regul)
         torch.testing.assert_close(
             stacked_v,
