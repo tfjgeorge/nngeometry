@@ -22,6 +22,10 @@ class PBlock(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def nelement(self):
+        raise NotImplementedError
+
+    @abstractmethod
     def trace(self):
         raise NotImplementedError
 
@@ -176,6 +180,9 @@ class PBlockDense(PBlock):
     def to_torch(self, split_weight_bias=True):
         return self.data
 
+    def nelement(self):
+        return self.data.numel()
+
     def trace(self):
         return torch.trace(self.data)
 
@@ -288,6 +295,9 @@ class PBlockKFAC(PBlock):
                 dim=0,
             )
         return kronecker(self.g, self.a, transpose=self.layer.transposed)
+
+    def nelement(self):
+        return self.a.numel() + self.g.numel()
 
     def trace(self):
         return torch.trace(self.a) * torch.trace(self.g)
@@ -494,6 +504,9 @@ class PBlockEKFAC(PBlock):
     def to_torch(self, split_weight_bias=True):
         kfe = self.get_KFE(split_weight_bias=split_weight_bias)
         return torch.mm(kfe, torch.mm(torch.diag(self.diag.reshape(-1)), kfe.t()))
+
+    def nelement(self):
+        return self.diag.numel() + sum(evec.numel() for evec in self.evecs)
 
     def get_KFE(self, split_weight_bias=True):
         evecs_a, evecs_g = self.evecs
@@ -789,6 +802,9 @@ class PBlockQuasiDiag(PBlock):
             block[:weight_size, weight_size:] = block_bias
             block[weight_size:, :weight_size] = block_bias.t()
         return block
+
+    def nelement(self):
+        return self.diag.numel() + (self.cross.numel() if self.cross is not None else 0)
 
     def trace(self):
         return self.diag.sum()

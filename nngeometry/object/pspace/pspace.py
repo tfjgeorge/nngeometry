@@ -56,6 +56,10 @@ class PMatAbstract(ABC):
         raise NotImplementedError
 
     @abstractmethod
+    def nelement(self):
+        raise NotImplementedError
+
+    @abstractmethod
     def trace(self):
         raise NotImplementedError
 
@@ -267,6 +271,9 @@ class PMatDense(PMatAbstract):
         else:
             raise NotImplementedError
 
+    def nelement(self):
+        return self.data.numel()
+
     def solvePVec(self, x, regul=1e-8, solve="solve"):
         """
         solves v = Ax in x
@@ -423,6 +430,9 @@ class PMatDiag(PMatAbstract):
             data=inv_tensor,
             layer_collection=self.layer_collection,
         )
+
+    def nelement(self):
+        return self.data.numel()
 
     def get_device(self):
         return self.data.device
@@ -602,6 +612,9 @@ class PMatBlockDiag(PMatAbstract):
     def trace(self):
         self._operation_hooks()
         return sum(block.trace() for block in self.data.values())
+
+    def nelement(self):
+        return sum(block.nelement() for block in self.data.values())
 
     def get_device(self):
         return next(iter(self.data.values())).get_device()
@@ -1017,6 +1030,9 @@ class PMatImplicit(PMatAbstract):
             v, self.examples, layer_collection=self.layer_collection
         )
 
+    def nelement(self):
+        return 0
+
     def vTMv(self, v):
         if hasattr(self.generator, "implicit_vTMv"):
             return self.generator.implicit_vTMv(
@@ -1078,6 +1094,9 @@ class PMatLowRank(PMatAbstract):
         data_mat = self.data.view(-1, self.data.size(-1))
         Av = torch.mv(data_mat, v.to_torch())
         return torch.dot(Av, Av)
+
+    def nelement(self):
+        return self.data.numel()
 
     def mapTMmap(self, pfmap, reduction=None):
         data_mat = self.data.view(-1, self.data.size(-1))
@@ -1295,6 +1314,9 @@ class PMatEye(PMatAbstract):
             raise NotImplementedError
         solution = v.to_torch() / (self.scaling + regul)
         return PVector(layer_collection=v.layer_collection, vector_repr=solution)
+
+    def nelement(self):
+        return self.scaling.numel()
 
     def vTMv(self, v):
         v_flat = v.to_torch()
