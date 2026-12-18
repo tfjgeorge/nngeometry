@@ -314,10 +314,9 @@ def test_blockdiag_dense_with_factored_map():
     expected_solve = torch.linalg.solve(
         regularized, jacobian.reshape(-1, 6).T
     ).T.reshape_as(jacobian)
-    torch.testing.assert_close(
-        blockdiag.solvePFMap(pfmap, regul=regul).to_torch(),
-        expected_solve,
-    )
+    solved = blockdiag.solvePFMap(pfmap, regul=regul)
+    assert isinstance(solved, PFMapBlocks)
+    torch.testing.assert_close(solved.to_torch(), expected_solve)
 
     expected_quadratic = torch.einsum(
         "...i,ij,...j->...", jacobian, matrix, jacobian
