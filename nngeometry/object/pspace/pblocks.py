@@ -164,6 +164,11 @@ class PBlock(ABC):
     def inv(self, regul=1e-8):
         raise NotImplementedError
 
+    def pinv(self, atol=1e-8):
+        return PBlockDense(
+            torch.linalg.pinv(self.to_torch(), atol=atol), layer=self.layer
+        )
+
     def mm(self, other):
         raise NotImplementedError
 
@@ -234,6 +239,8 @@ class PBlockDense(PBlock):
         )
 
     def mm(self, other):
+        if not isinstance(other, PBlockDense):
+            raise NotImplementedError
         return PBlockDense(torch.mm(self.data, other.to_torch()), layer=self.layer)
 
     def __add__(self, other):
@@ -244,6 +251,83 @@ class PBlockDense(PBlock):
 
     def __rmul__(self, value):
         return PBlockDense(value * self.data, layer=self.layer)
+
+
+class PBlockDiag(PBlock):
+    """Diagonal representation of the block associated with one layer."""
+
+    backend_init_repr = "diag"
+
+    def __init__(self, data, layer, **kwargs):
+        super().__init__(data, layer=layer)
+        self.data = data.data if isinstance(data, PBlockDiag) else data
+
+    def to_torch(self, split_weight_bias=True):
+        return torch.diag(self.data)
+
+    def nelement(self):
+        return self.data.numel()
+
+    def trace(self):
+        return self.data.sum()
+
+    def get_diag(self, split_weight_bias=True):
+        return self.data
+
+    def norm(self, ord=None):  # noqa: A002
+        if ord is None or ord == "fro":
+            return torch.linalg.vector_norm(self.data)
+        if ord == 2:
+            return self.data.abs().max()
+        if ord == -2:
+            return self.data.abs().min()
+        raise RuntimeError(f"Order {ord} not supported.")
+
+    def get_device(self):
+        return self.data.device
+
+    def mv(self, vector):
+        result = vector.to_torch() * self.data
+        return PVectorBlock.from_tensor(result, layer=self.layer)
+
+    def vTMv(self, vector):
+        values = vector.to_torch()
+        return torch.dot(values.reshape(-1), (values * self.data).reshape(-1))
+
+    def solvePVec(self, vector, regul=1e-8, solve="default"):
+        if solve not in ("default", "solve"):
+            raise NotImplementedError
+        result = vector.to_torch() / (self.data + regul)
+        return PVectorBlock.from_tensor(result, layer=self.layer)
+
+    def inv(self, regul=1e-8):
+        return PBlockDiag(1 / (self.data + regul), layer=self.layer)
+
+    def pinv(self, atol=1e-8):
+        return PBlockDiag(
+            torch.where(self.data > atol, self.data.reciprocal(), 0), layer=self.layer
+        )
+
+    def pow(self, power, regul=1e-8):
+        return PBlockDiag((self.data + regul) ** power, layer=self.layer)
+
+    def mm(self, other):
+        if not isinstance(other, PBlockDiag):
+            raise NotImplementedError
+        return PBlockDiag(self.data * other.data, layer=self.layer)
+
+    def __add__(self, other):
+        if not isinstance(other, PBlockDiag):
+            raise NotImplementedError
+        return PBlockDiag(self.data + other.data, layer=self.layer)
+
+    def __sub__(self, other):
+        if not isinstance(other, PBlockDiag):
+            raise NotImplementedError
+        return PBlockDiag(self.data - other.data, layer=self.layer)
+
+    def __rmul__(self, value):
+        return PBlockDiag(value * self.data, layer=self.layer)
 
 
 class PBlockKFAC(PBlock):
@@ -436,6 +520,8 @@ class PBlockKFAC(PBlock):
         return PBlockKFAC((pow_a, pow_g), layer=self.layer)
 
     def mm(self, other):
+        if not isinstance(other, PBlockKFAC):
+            raise NotImplementedError
         return PBlockKFAC(
             (torch.mm(self.a, other.a), torch.mm(self.g, other.g)), layer=self.layer
         )
@@ -697,6 +783,9 @@ class PBlockEKFAC(PBlock):
         else:
             raise NotImplementedError
         return PBlockEKFAC((self.evecs, diag), layer=self.layer)
+
+    def pinv(self, atol=1e-8):
+        return self.pow(-1, regul=atol, impl="lstsq")
 
     def mapTMmap(self, values, reduction="sum"):
         if isinstance(values, PFMapBlockFactored):

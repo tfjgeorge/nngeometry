@@ -174,14 +174,15 @@ class TorchHooksJacobianBackend(AbstractBackend):
     ):
         """Accumulate different block representations in one data pass.
 
-        ``representations`` maps each layer id to ``dense``, ``quasidiag``, or
-        ``kfac``. The latter also supports the ``one_iter_kpsvd`` initializer.
+        ``representations`` maps each layer id to ``dense``, ``diag``,
+        ``quasidiag``, or ``kfac``. The latter also supports the
+        ``one_iter_kpsvd`` initializer.
         """
         if self.centering:
             raise NotImplementedError
         if strategy not in ("kfac", "one_iter_kpsvd"):
             raise NotImplementedError
-        valid_representations = {"dense", "quasidiag", "kfac"}
+        valid_representations = {"dense", "diag", "quasidiag", "kfac"}
         if any(rep not in valid_representations for rep in representations.values()):
             raise ValueError(f"representations must be one of {valid_representations}")
         if set(representations) != set(layer_collection.layers):
@@ -209,6 +210,10 @@ class TorchHooksJacobianBackend(AbstractBackend):
             if representation == "dense":
                 self._buffer["blocks"][layer_id] = torch.zeros(
                     (layer.numel(), layer.numel()), device=device, dtype=dtype
+                )
+            elif representation == "diag":
+                self._buffer["blocks"][layer_id] = torch.zeros(
+                    (layer.numel(),), device=device, dtype=dtype
                 )
             elif representation == "quasidiag":
                 diagonal = torch.zeros((layer.numel(),), device=device, dtype=dtype)
@@ -246,6 +251,8 @@ class TorchHooksJacobianBackend(AbstractBackend):
         for layer_id, representation in representations.items():
             block = self._buffer["blocks"][layer_id]
             if representation == "dense":
+                block.div_(self._normalization(n_examples))
+            elif representation == "diag":
                 block.div_(self._normalization(n_examples))
             elif representation == "quasidiag":
                 for part in block:
@@ -291,6 +298,8 @@ class TorchHooksJacobianBackend(AbstractBackend):
         representation = self._buffer["representations"][layer_id]
         if representation == "dense":
             return self._hook_compute_layer_blocks(mod, gy, layer_id, layer_collection)
+        if representation == "diag":
+            return self._hook_compute_diag_block(mod, gy, layer_id, layer_collection)
         if representation == "quasidiag":
             return self._hook_compute_quasidiag(mod, gy, layer_id, layer_collection)
         if self._buffer["strategy"] == "one_iter_kpsvd":
@@ -957,6 +966,13 @@ class TorchHooksJacobianBackend(AbstractBackend):
         layer = layer_collection[layer_id]
         diag, cross = self._buffer["blocks"][layer_id]
         FactoryMap[layer.__class__].quasidiag(diag, cross, mod, layer, x, gy)
+
+    def _hook_compute_diag_block(self, mod, gy, layer_id, layer_collection):
+        x = self._buffer["xs"][mod]
+        layer = layer_collection[layer_id]
+        FactoryMap[layer.__class__].diag(
+            self._buffer["blocks"][layer_id], mod, layer, x, gy
+        )
 
     def _hook_compute_layer_blocks(self, mod, gy, layer_id, layer_collection):
         x = self._buffer["xs"][mod]

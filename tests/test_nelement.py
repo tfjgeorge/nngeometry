@@ -13,6 +13,7 @@ from nngeometry.object.map import (
 )
 from nngeometry.object.pspace.pblocks import (
     PBlockDense,
+    PBlockDiag,
     PBlockEKFAC,
     PBlockKFAC,
     PBlockQuasiDiag,
@@ -95,6 +96,7 @@ def test_block_representations_nelement_count_factors():
     cross = torch.zeros(2, 3)
 
     assert PBlockDense(dense, layer).nelement() == dense.numel()
+    assert PBlockDiag(diag, layer).nelement() == diag.numel()
     assert PBlockKFAC((a, g), layer).nelement() == a.numel() + g.numel()
     assert PBlockEKFAC((evecs, diag), layer).nelement() == sum(
         value.numel() for value in evecs

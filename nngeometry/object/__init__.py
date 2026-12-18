@@ -7,7 +7,13 @@ from .map import (
     PFMapDense,
     PFMapImplicit,
 )
-from .pspace.pblocks import PBlockDense, PBlockEKFAC, PBlockKFAC, PBlockQuasiDiag
+from .pspace.pblocks import (
+    PBlockDense,
+    PBlockDiag,
+    PBlockEKFAC,
+    PBlockKFAC,
+    PBlockQuasiDiag,
+)
 from .pspace.pspace import (
     PMatBlockDiag,
     PMatDense,
@@ -44,6 +50,7 @@ __all__ = [
     "PMatQuasiDiag",
     "PMatEye",
     "PBlockDense",
+    "PBlockDiag",
     "PBlockEKFAC",
     "PBlockKFAC",
     "PBlockQuasiDiag",
