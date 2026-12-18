@@ -52,45 +52,26 @@ class PBlock(ABC):
     def solvePFMap(self, values, regul=1e-8, solve="solve", **kwargs):
         if isinstance(values, PFMapBlockFactored):
             values = PFMapBlockDense(values.to_tuple(), layer=self.layer)
-        weight_shape = self.layer.weight.size
         value_block = (
             values
             if isinstance(values, PFMapBlockDense)
             else PFMapBlockDense(values, self.layer)
         )
-        leading_shape = value_block.weight.shape[: -len(weight_shape)]
-        flattened_weight = value_block.weight.reshape(-1, *weight_shape)
-        flattened_bias = (
-            value_block.bias.reshape(-1, *self.layer.bias.size)
-            if self.layer.has_bias()
-            else None
-        )
         solutions = [
             self.solvePVec(
-                PVectorBlock(
-                    (
-                        (weight_part,)
-                        if flattened_bias is None
-                        else (weight_part, flattened_bias[index])
-                    ),
-                    layer=self.layer,
-                ),
+                value,
                 regul=regul,
                 solve=solve,
                 **kwargs,
             )
-            for index, weight_part in enumerate(flattened_weight)
+            for _, _, value in value_block.iter_f_dim()
         ]
-        result_weight = torch.stack(
-            [solution.weight for solution in solutions]
-        ).reshape(*leading_shape, *solutions[0].weight.shape)
-        result = (result_weight,)
-        if self.layer.has_bias():
-            result_bias = torch.stack(
-                [solution.bias for solution in solutions]
-            ).reshape(*leading_shape, *solutions[0].bias.shape)
-            result = (result_weight, result_bias)
-        return PFMapBlockDense(result, layer=self.layer)
+        return PFMapBlockDense.from_tensor(
+            torch.stack([solution.to_torch() for solution in solutions]).reshape(
+                *value_block.size()
+            ),
+            layer=self.layer,
+        )
 
     def mapTMmap(self, values, reduction="sum"):
         if (
@@ -150,15 +131,12 @@ class PBlock(ABC):
         raise NotImplementedError
 
     def mmap(self, values):
-        value_tensor = values.to_torch()
-        leading_shape = value_tensor.shape[:-1]
-        flattened_values = value_tensor.reshape(-1, value_tensor.size(-1))
         transformed = [
-            self.mv(PVectorBlock.from_tensor(value, layer=self.layer)).to_torch()
-            for value in flattened_values
+            self.mv(value).to_torch()
+            for _, _, value in values.iter_f_dim()
         ]
         return PFMapBlockDense.from_tensor(
-            torch.stack(transformed).reshape(*leading_shape, -1), layer=self.layer
+            torch.stack(transformed).reshape(*values.size()), layer=self.layer
         )
 
     def inv(self, regul=1e-8):

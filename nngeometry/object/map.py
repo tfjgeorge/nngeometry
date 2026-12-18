@@ -38,6 +38,11 @@ class PFMap(ABC):
     def nelement(self):
         raise NotImplementedError
 
+    @abstractmethod
+    def iter_f_dim(self):
+        """Iterate over output and example dimensions as parameter vectors."""
+        raise NotImplementedError
+
 
 class AdjointMixin:
     @abstractmethod
@@ -85,9 +90,22 @@ class PFMapBlock(ABC):
     def nelement(self):
         raise NotImplementedError
 
+    @abstractmethod
+    def iter_f_dim(self):
+        """Iterate over output and example dimensions as parameter blocks."""
+        raise NotImplementedError
+
 
 class PFMapBlockDense(PFMapBlock):
     """A PFMap block containing one layer's weight and bias components."""
+
+    def iter_f_dim(self):
+        parts = self.to_tuple()
+        for i in range(self.size(0)):
+            for j in range(self.size(1)):
+                yield i, j, PVectorBlock(
+                    tuple(part[i, j] for part in parts), layer=self.layer
+                )
 
     def __init__(self, data, layer):
         if not isinstance(layer, AbstractLayer):
@@ -330,6 +348,33 @@ class PFMapBlockFactored(PFMapBlock):
             return self.x.numel() + sum(gradient.numel() for gradient in self.gy)
         return self.activations.numel() + self.output_gradients.numel()
 
+    def iter_f_dim(self):
+        if self._raw and not self._supports_factored_operations:
+            yield from self._dense_block().iter_f_dim()
+            return
+
+        activations = self.activations
+        output_gradients = self.output_gradients
+        for output_index in range(self.size(0)):
+            for example_index in range(self.size(1)):
+                grad = torch.einsum(
+                    "sc,sa->ca",
+                    output_gradients[output_index, example_index],
+                    activations[example_index],
+                )
+                if self.layer.transposed:
+                    grad = grad.transpose(-1, -2)
+                if self.layer.has_bias():
+                    components = (
+                        grad[..., :-1].reshape(*self.layer.weight.size),
+                        grad[..., -1].reshape(*self.layer.bias.size),
+                    )
+                else:
+                    components = (grad.reshape(*self.layer.weight.size),)
+                yield output_index, example_index, PVectorBlock(
+                    components, layer=self.layer
+                )
+
     def size(self, dim=None):
         if self._raw:
             output_size, example_size = self.gy.size(0), self.x.size(0)
@@ -469,6 +514,24 @@ class PFMapBlocks(PFMap, AdjointMixin):
     def to_layer_block(self, layer_id):
         return self.data[layer_id]
 
+    def iter_f_dim(self):
+        """Iterate over output and example dimensions as parameter vectors."""
+        components = {
+            layer_id: block.to_tuple() for layer_id, block in self.data.items()
+        }
+        for i in range(self.size(0)):
+            for j in range(self.size(1)):
+                yield i, j, PVector(
+                    self.layer_collection,
+                    dict_repr={
+                        layer_id: PVectorBlock(
+                            tuple(part[i, j] for part in components[layer_id]),
+                            layer=self.layer_collection.layers[layer_id],
+                        )
+                        for layer_id in self.data
+                    },
+                )
+
     def to_torch(self):
         parts = []
         for layer_id in self.layer_collection.layers:
@@ -564,6 +627,14 @@ class PFMapDense(PFMap, AdjointMixin):
 
     def nelement(self):
         return self.data.numel()
+
+    def iter_f_dim(self):
+        values = self.data
+        for i in range(self.size(0)):
+            for j in range(self.size(1)):
+                yield i, j, PVector(
+                    self.layer_collection, vector_repr=values[i, j]
+                )
 
     def size(self, dim=None):
         if dim is None:
@@ -678,6 +749,9 @@ class PFMapImplicit(PFMap):
 
     def nelement(self):
         return 0
+
+    def iter_f_dim(self):
+        raise NotImplementedError("Implicit PFMaps cannot be iterated by dimension")
 
 
 def random_pfmap(layer_collection, output_size, device=None, dtype=torch.float64):
