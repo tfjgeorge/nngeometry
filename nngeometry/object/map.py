@@ -427,17 +427,14 @@ class PFMapBlocks(PFMap, AdjointMixin):
             data = {
                 layer_id: (
                     block
-                    if isinstance(block, (PFMapBlockDense, PFMapBlockFactored))
+                    if isinstance(block, PFMapBlock)
                     else PFMapBlockDense(block, layer_collection.layers[layer_id])
                 )
                 for layer_id, block in data.items()
             }
         if set(data) != set(layer_collection.layers):
             raise ValueError("Map blocks must contain every layer exactly once")
-        if any(
-            not isinstance(block, (PFMapBlockDense, PFMapBlockFactored))
-            for block in data.values()
-        ):
+        if any(not isinstance(block, PFMapBlock) for block in data.values()):
             raise TypeError("PFMapBlocks data must contain dense or factored blocks")
         self.data = data
         self._output_size, self._example_size = next(iter(data.values())).size()[:2]
@@ -652,20 +649,6 @@ class PFMapDense(PFMap, AdjointMixin):
             layer_collection=self.layer_collection,
             generator=self.generator,
             data=self.data.to(**kwargs),
-        )
-
-    @staticmethod
-    def from_dict(layer_collection, generator, data_dict):
-        parts = []
-        for layer_id in layer_collection.layers:
-            block = data_dict[layer_id]
-            if not isinstance(block, PFMapBlockDense):
-                block = PFMapBlockDense(block, layer_collection.layers[layer_id])
-            parts.append(block.to_torch())
-        return PFMapDense(
-            layer_collection,
-            generator=generator,
-            data=torch.cat(parts, dim=2),
         )
 
 
