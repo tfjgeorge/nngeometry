@@ -86,9 +86,6 @@ class PFMapBlockDense(PFMapBlock):
             raise TypeError("layer must be an AbstractLayer instance")
         self.layer = layer
 
-        expected_parts = 2 if layer.has_bias() else 1
-        if len(data) != expected_parts:
-            raise ValueError(f"Expected {expected_parts} layer map components")
         self.weight = self._reshape_component(data[0], layer.weight.size)
         self.bias = (
             self._reshape_component(data[1], layer.bias.size)
@@ -202,7 +199,7 @@ class PFMapBlockDense(PFMapBlock):
         )
 
 
-class PFMapBlockFactored:
+class PFMapBlockFactored(PFMapBlock):
     """Layer Jacobian block stored as aligned activations and output gradients.
 
     Backend-created blocks retain raw module inputs ``x`` and output gradients

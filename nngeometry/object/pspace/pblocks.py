@@ -21,8 +21,9 @@ class PBlock(ABC):
     def to_torch(self):
         raise NotImplementedError
 
+    @abstractmethod
     def nelement(self):
-        return self.to_torch().nelement()
+        pass
 
     @abstractmethod
     def trace(self):
@@ -178,6 +179,9 @@ class PBlockDense(PBlock):
 
     def to_torch(self, split_weight_bias=True):
         return self.data
+
+    def nelement(self):
+        return self.data.nelement()
 
     def trace(self):
         return torch.trace(self.data)
@@ -572,9 +576,7 @@ class PBlockEKFAC(PBlock):
         if self.layer.transposed:
             evecs_a, evecs_g = evecs_g, evecs_a
         values_homogeneous = values.to_torch_homogeneous()
-        return torch.einsum(
-            "...kl,ka,lb->...ab", values_homogeneous, evecs_g, evecs_a
-        )
+        return torch.einsum("...kl,ka,lb->...ab", values_homogeneous, evecs_g, evecs_a)
 
     def project_from_kfe_pfmapblockdense(self, values):
         evecs_a, evecs_g = self.evecs
@@ -707,9 +709,7 @@ class PBlockEKFAC(PBlock):
                 )
                 if self.layer.transposed:
                     projected = projected.transpose(-1, -2)
-                projected = projected.square() * self.diag.reshape(
-                    projected.shape[-2:]
-                )
+                projected = projected.square() * self.diag.reshape(projected.shape[-2:])
                 quadratic = projected.sum(dim=(-2, -1))
                 if reduction == "sum":
                     return quadratic.sum(dim=0)
@@ -719,9 +719,7 @@ class PBlockEKFAC(PBlock):
         projected = self.project_to_kfe_pfmapblockdense(values)
         leading_shape = projected.shape[:-2]
         projected = projected.reshape(-1, self.diag.numel()).square()
-        quadratic = torch.mv(projected, self.diag.reshape(-1)).reshape(
-            *leading_shape
-        )
+        quadratic = torch.mv(projected, self.diag.reshape(-1)).reshape(*leading_shape)
         if reduction == "sum":
             return quadratic.sum(dim=0)
         if reduction == "diag":
