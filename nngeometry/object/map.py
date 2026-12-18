@@ -635,20 +635,6 @@ class PFMapDense(PFMap, AdjointMixin):
             data=self.data.to(**kwargs),
         )
 
-    @staticmethod
-    def from_dict(layer_collection, generator, data_dict):
-        parts = []
-        for layer_id in layer_collection.layers:
-            block = data_dict[layer_id]
-            if not isinstance(block, PFMapBlock):
-                block = PFMapBlockDense(block, layer_collection.layers[layer_id])
-            parts.append(block.to_torch())
-        return PFMapDense(
-            layer_collection,
-            generator=generator,
-            data=torch.cat(parts, dim=2),
-        )
-
 
 class PFMapImplicit(PFMap):
     def __init__(self, layer_collection, generator, data=None, examples=None):
