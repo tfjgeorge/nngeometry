@@ -787,13 +787,6 @@ class PBlockEKFAC(PBlock):
     def pinv(self, atol=1e-8):
         return self.pow(-1, regul=atol, impl="lstsq")
 
-    def mm(self, other):
-        if not isinstance(other, PBlockEKFAC):
-            raise NotImplementedError
-        return PBlockDense(
-            torch.mm(self.to_torch(), other.to_torch()), layer=self.layer
-        )
-
     def mapTMmap(self, values, reduction="sum"):
         if isinstance(values, PFMapBlockFactored):
             if not values._supports_factored_operations:
@@ -941,13 +934,6 @@ class PBlockQuasiDiag(PBlock):
     def __rmul__(self, value):
         cross = None if self.cross is None else value * self.cross
         return PBlockQuasiDiag((value * self.diag, cross), layer=self.layer)
-
-    def mm(self, other):
-        if not isinstance(other, PBlockQuasiDiag):
-            raise NotImplementedError
-        return PBlockDense(
-            torch.mm(self.to_torch(), other.to_torch()), layer=self.layer
-        )
 
     def get_device(self):
         return self.diag.device

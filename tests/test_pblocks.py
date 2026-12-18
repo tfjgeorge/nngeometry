@@ -61,3 +61,17 @@ def test_pblock_operations_fall_back_for_unsupported_factored_maps(
 
     assert calls
     torch.testing.assert_close(actual, expected)
+
+
+def test_ekfac_block_multiplication_is_unsupported():
+    layer = GroupNormLayer(num_groups=2, num_channels=4)
+    block = PBlockEKFAC(
+        (
+            (torch.eye(2, dtype=torch.float64), torch.eye(4, dtype=torch.float64)),
+            torch.ones(layer.numel(), dtype=torch.float64),
+        ),
+        layer,
+    )
+
+    with pytest.raises(NotImplementedError):
+        block.mm(block)

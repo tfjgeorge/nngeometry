@@ -154,6 +154,15 @@ def test_blockdiag_arithmetic_preserves_block_representation():
         torch.testing.assert_close(scaled.to_torch(), 2 * dense)
 
 
+def test_quasidiag_matrix_multiplication_is_unsupported():
+    loader, lc, _, model, function = get_fullyconnect_task()
+    generator = TorchHooksJacobianBackend(model=model, function=function)
+    matrix = PMatQuasiDiag(generator=generator, examples=loader, layer_collection=lc)
+
+    with pytest.raises(NotImplementedError):
+        matrix.mm(matrix)
+
+
 def test_blockdiag_diagonal_blocks_match_pmatdiag():
     loader, lc, _, model, function = get_conv_gn_task()
     generator = TorchHooksJacobianBackend(model=model, function=function)
