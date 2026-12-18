@@ -132,9 +132,7 @@ class PVectorBlock:
         )
 
     def nelement(self):
-        return self.weight.numel() + (
-            self.bias.numel() if self.layer.has_bias() else 0
-        )
+        return self.weight.numel() + (self.bias.numel() if self.layer.has_bias() else 0)
 
     def __len__(self):
         return 2 if self.layer.has_bias() else 1
@@ -508,7 +506,6 @@ class PVector:
                 + (block.bias.numel() if block.layer.has_bias() else 0)
                 for block in self.dict_repr.values()
             )
-        return 0
 
 
 class FVector:

@@ -73,7 +73,9 @@ def test_matrix_and_map_nelement_count_stored_tensors():
     )
     assert PMatEye(layer_collection).nelement() == 1
     assert PMatImplicit(layer_collection, generator).nelement() == 0
-    assert PFMapDense(layer_collection, data=map_data).nelement() == map_data.numel()
+    pfmap = PFMapDense(layer_collection, data=map_data)
+    assert pfmap.nelement() == map_data.numel()
+    assert pfmap.adjoint().nelement() == map_data.numel()
     assert (
         FMatDense(layer_collection, generator, data=map_data).nelement()
         == map_data.numel()
@@ -120,3 +122,8 @@ def test_pfmap_blocks_nelement_counts_dense_and_factored_storage():
     assert factored_block.nelement() == inputs.numel() + gradients.numel()
     blocks = PFMapBlocks(layer_collection, data={layer_id: factored_block})
     assert blocks.nelement() == inputs.numel() + gradients.numel()
+
+    activations = torch.zeros(3, 1, 4)
+    output_gradients = torch.zeros(2, 3, 1, 2)
+    expanded_block = PFMapBlockFactored((activations, output_gradients), layer)
+    assert expanded_block.nelement() == activations.numel() + output_gradients.numel()
