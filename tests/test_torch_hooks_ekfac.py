@@ -40,9 +40,7 @@ def _svd_eigendecomposition(matrix):
 
 
 def _svd_lowrank_eigendecomposition(matrix):
-    left, singular_values, _ = torch.svd_lowrank(
-        matrix, q=min(2, min(matrix.shape))
-    )
+    left, singular_values, _ = torch.svd_lowrank(matrix, q=min(2, min(matrix.shape)))
     return singular_values, left
 
 
@@ -75,9 +73,9 @@ def test_embedding_diag_repeated_indices():
     actual = torch.zeros(layer.numel(), dtype=gy.dtype)
 
     EmbeddingJacobianFactory.diag(actual, mod, layer, x, gy)
-    x_onehot = torch.nn.functional.one_hot(
-        x, num_classes=layer.num_embeddings
-    ).to(gy.dtype)
+    x_onehot = torch.nn.functional.one_hot(x, num_classes=layer.num_embeddings).to(
+        gy.dtype
+    )
     per_example_grads = torch.bmm(x_onehot.transpose(1, 2), gy)
     expected = per_example_grads.square().sum(dim=0).reshape(-1)
 
@@ -161,9 +159,7 @@ def test_pspace_ekfac_vs_direct(eigendecomposition_name, eigendecomposition):
             assert isinstance(projected, torch.Tensor)
             round_trip = block.project_from_kfe(projected)
             if eigendecomposition_name == "svd_lowrank":
-                torch.testing.assert_close(
-                    block.project_to_kfe(round_trip), projected
-                )
+                torch.testing.assert_close(block.project_to_kfe(round_trip), projected)
                 assert block.diag.numel() == (
                     block.evecs[0].size(1) * block.evecs[1].size(1)
                 )
@@ -348,9 +344,11 @@ def test_ekfac_mmap_factored_map(get_task):
     max_eval = torch.linalg.norm(dense_matrix, ord=2)
     solved = matrix.solve(factored, regul=regul * max_eval, solve="lstsq")
     dense_rhs = factored.to_torch().reshape(-1, matrix.size(0)).t()
-    expected_solve = torch.linalg.lstsq(
-        dense_matrix, dense_rhs, rcond=regul, driver="gelsd"
-    )[0].t().reshape_as(factored.to_torch())
+    expected_solve = (
+        torch.linalg.lstsq(dense_matrix, dense_rhs, rcond=regul, driver="gelsd")[0]
+        .t()
+        .reshape_as(factored.to_torch())
+    )
     torch.testing.assert_close(solved.to_torch(), expected_solve)
 
     for layer_id, block in matrix.data.items():
@@ -396,16 +394,12 @@ def test_ekfac_mmap_factored_map(get_task):
     )
 
     layer_id = next(iter(lc.layers))
-    dense_block_result = matrix.data[layer_id].mmap(
-        dense.to_layer_block(layer_id)
-    )
+    dense_block_result = matrix.data[layer_id].mmap(dense.to_layer_block(layer_id))
     dense_block_expected = torch.matmul(
         dense.to_layer_block(layer_id).to_torch(),
         matrix.data[layer_id].to_torch().t(),
     )
-    torch.testing.assert_close(
-        dense_block_result.to_torch(), dense_block_expected
-    )
+    torch.testing.assert_close(dense_block_result.to_torch(), dense_block_expected)
 
     block_result = matrix.data[layer_id].mmap(factored.to_layer_block(layer_id))
     block_expected = torch.matmul(
@@ -429,7 +423,7 @@ def test_ekfac_kfac_vs_one_iter_kpsvd():
         model.train()
         generator = TorchHooksJacobianBackend(model=model, function=function)
 
-        M_kfac = PMatEKFAC(generator=generator, examples=loader, layer_collection=lc)
+        M_ekfac = PMatEKFAC(generator=generator, examples=loader, layer_collection=lc)
         M_one_iter_kpsvd = PMatEKFAC(
             generator=generator,
             examples=loader,
@@ -440,6 +434,14 @@ def test_ekfac_kfac_vs_one_iter_kpsvd():
             generator=generator, examples=loader, layer_collection=lc
         )
 
-        assert torch.norm(M_kfac.to_torch() - M_blockdiag.to_torch()) > torch.norm(
+        with pytest.warns(UserWarning, match=r"call \.update_diag"):
+            assert torch.norm(M_ekfac.to_torch() - M_blockdiag.to_torch()) > torch.norm(
+                M_one_iter_kpsvd.to_torch() - M_blockdiag.to_torch()
+            )
+
+        M_ekfac.update_diag(loader)
+        M_one_iter_kpsvd.update_diag(loader)
+
+        assert torch.norm(M_ekfac.to_torch() - M_blockdiag.to_torch()) > torch.norm(
             M_one_iter_kpsvd.to_torch() - M_blockdiag.to_torch()
         )
