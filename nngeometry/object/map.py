@@ -100,58 +100,42 @@ class PFMapBlockDense(PFMapBlock):
     """A PFMap block containing one layer's weight and bias components."""
 
     def iter_f_dim(self):
-        parts = self.to_tuple()
         for i in range(self.size(0)):
             for j in range(self.size(1)):
-                yield i, j, PVectorBlock(
-                    tuple(part[i, j] for part in parts), layer=self.layer
-                )
+                yield i, j, PVectorBlock.from_tensor(self.data[i, j], self.layer)
 
-    def __init__(self, data, layer):
-        if not isinstance(layer, AbstractLayer):
-            raise TypeError("layer must be an AbstractLayer instance")
-        self.layer = layer
-
-        expected_parts = 2 if layer.has_bias() else 1
-        if len(data) != expected_parts:
-            raise ValueError(f"Expected {expected_parts} layer map components")
-        self.weight = self._reshape_component(data[0], layer.weight.size)
-        self.bias = (
-            self._reshape_component(data[1], layer.bias.size)
-            if layer.has_bias()
-            else None
-        )
-
-    @staticmethod
-    def _reshape_component(data, parameter_shape):
-        """Match a component to its parameter shape, preserving leading dims.
-
-        Already-shaped data is returned unchanged; flattened data is reshaped
-        when its last dimension has the right number of elements.
-        """
-        if data.shape[-len(parameter_shape) :] == parameter_shape:
-            return data
-        if data.shape[-1] != torch.Size(parameter_shape).numel():
-            raise ValueError("Layer map component shape does not match parameters")
-        leading_shape = data.shape[:-1]
-        return data.reshape(*leading_shape, *parameter_shape)
-
-    @classmethod
-    def from_tensor(cls, data, layer, start=0):
+    def __init__(
+        self, data: torch.Tensor, layer: AbstractLayer, start: int = 0
+    ) -> None:
         if not isinstance(layer, AbstractLayer):
             raise TypeError("layer must be an AbstractLayer instance")
         if not isinstance(data, torch.Tensor):
             raise TypeError("data must be a tensor")
+        if data.ndim < 1:
+            raise ValueError("Dense tensor must have a parameter dimension")
+        self.layer = layer
         weight_size = layer.weight.numel()
         block_size = weight_size + (layer.bias.numel() if layer.has_bias() else 0)
         block_data = data[..., start : start + block_size]
         if block_data.shape[-1] != block_size:
             raise ValueError("Dense tensor does not contain a complete layer block")
-        weight = block_data[..., :weight_size]
-        components = (weight,)
-        if layer.has_bias():
-            components += (block_data[..., weight_size:],)
-        return cls(components, layer=layer)
+        self.data = block_data
+
+    @property
+    def weight(self):
+        leading_shape = self.data.shape[:-1]
+        return self.data[..., : self.layer.weight.numel()].reshape(
+            *leading_shape, *self.layer.weight.size
+        )
+
+    @property
+    def bias(self):
+        if not self.layer.has_bias():
+            return None
+        leading_shape = self.data.shape[:-1]
+        return self.data[..., self.layer.weight.numel() :].reshape(
+            *leading_shape, *self.layer.bias.size
+        )
 
     @classmethod
     def from_tensor_homogeneous(cls, data, layer):
@@ -170,38 +154,31 @@ class PFMapBlockDense(PFMapBlock):
         if layer.has_bias():
             weight = data[..., :-1].reshape(*leading_shape, *weight_shape)
             bias = data[..., -1].reshape(*leading_shape, *layer.bias.size)
-            return cls((weight, bias), layer=layer)
-        weight = data.reshape(*leading_shape, *weight_shape)
-        return cls((weight,), layer=layer)
+            data = torch.cat(
+                [weight.reshape(*leading_shape, -1), bias.reshape(*leading_shape, -1)],
+                dim=-1,
+            )
+        else:
+            data = data.reshape(*leading_shape, -1)
+        return cls(data, layer=layer)
 
     def to_tuple(self):
         return (self.weight, self.bias) if self.layer.has_bias() else (self.weight,)
 
     def nelement(self):
-        return self.weight.numel() + (
-            self.bias.numel() if self.layer.has_bias() else 0
-        )
+        return self.data.numel()
 
     def to_torch(self):
-        weight = self.weight.reshape(
-            *self.weight.shape[: -len(self.layer.weight.size)], -1
-        )
-        if not self.layer.has_bias():
-            return weight
-        bias = self.bias.reshape(*self.bias.shape[: -len(self.layer.bias.size)], -1)
-        return torch.cat([weight, bias], dim=-1)
+        return self.data
 
     def size(self, dim=None):
-        leading_shape = self.weight.shape[: -len(self.layer.weight.size)]
-        shape = torch.Size((*leading_shape, self.layer.numel()))
+        shape = self.data.shape
         return shape if dim is None else shape[dim]
 
     def to_torch_homogeneous(self):
         """Return homogeneous layout used by KFAC operations."""
         weight_shape = self.layer.weight.size
-        weight = self.weight.reshape(
-            *self.weight.shape[: -len(weight_shape)], weight_shape[0], -1
-        )
+        weight = self.weight.reshape(*self.data.shape[:-1], weight_shape[0], -1)
         return (
             torch.cat([weight, self.bias.unsqueeze(-1)], dim=-1)
             if self.layer.has_bias()
@@ -218,14 +195,10 @@ class PFMapBlockDense(PFMapBlock):
         return PVectorBlock.from_tensor(grad, self.layer)
 
     def to(self, **kwargs):
-        return PFMapBlockDense(
-            tuple(part.to(**kwargs) for part in self.to_tuple()), self.layer
-        )
+        return PFMapBlockDense(self.data.to(**kwargs), self.layer)
 
     def __rmul__(self, scalar):
-        return PFMapBlockDense(
-            tuple(scalar * part for part in self.to_tuple()), self.layer
-        )
+        return PFMapBlockDense(scalar * self.data, self.layer)
 
 
 class PFMapBlockFactored(PFMapBlock):
@@ -297,7 +270,7 @@ class PFMapBlockFactored(PFMapBlock):
 
     def _dense_block(self):
         if not self._raw:
-            return PFMapBlockDense(self.to_tuple(), layer=self.layer)
+            return PFMapBlockDense(self.to_torch(), layer=self.layer)
         from nngeometry.backend.torch_hooks.grads import FactoryMap
 
         batch_size = self.x.size(0)
@@ -307,7 +280,7 @@ class PFMapBlockFactored(PFMapBlock):
             factory.flat_grad(
                 dense[output_index], self.mod, self.layer, self.x, self.gy[output_index]
             )
-        return PFMapBlockDense.from_tensor(dense, layer=self.layer)
+        return PFMapBlockDense(dense, layer=self.layer)
 
     @property
     def weight(self):
@@ -468,7 +441,7 @@ class PFMapBlocks(PFMap, AdjointMixin):
             )
             data = {
                 layer_id: (
-                    PFMapBlockDense.from_tensor(factors[layer_id], layer)
+                    PFMapBlockDense(factors[layer_id], layer)
                     if isinstance(factors[layer_id], torch.Tensor)
                     else self._make_factored_block(
                         factors[layer_id], layer, module_map.get(layer_id)
@@ -714,7 +687,7 @@ class PFMapDense(PFMap, AdjointMixin):
     def to_layer_block(self, layer_id):
         start = self.layer_collection.p_pos[layer_id]
         layer = self.layer_collection.layers[layer_id]
-        return PFMapBlockDense.from_tensor(self.data, layer=layer, start=start)
+        return PFMapBlockDense(self.data, layer=layer, start=start)
 
     def to_flat_dict(self):
         flat_dict = {}

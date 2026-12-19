@@ -89,7 +89,7 @@ def test_dense_pblock_solves_factored_pfmap_without_materializing(monkeypatch):
     matrix = torch.randn(layer.numel(), layer.numel(), dtype=torch.float64)
     matrix = matrix @ matrix.t()
     block = PBlockDense(matrix, layer)
-    dense = PFMapBlockDense(factored.to_tuple(), layer)
+    dense = PFMapBlockDense(factored.to_torch(), layer)
     expected = block.solvePFMap(dense).to_torch()
 
     def fail_to_tuple():
