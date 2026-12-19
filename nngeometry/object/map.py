@@ -39,7 +39,7 @@ class PFMap(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def iter_f_dim(self):
+    def _iter_f_dim(self):
         """Iterate over output and example dimensions as parameter vectors."""
         raise NotImplementedError
 
@@ -91,7 +91,7 @@ class PFMapBlock(ABC):
         raise NotImplementedError
 
     @abstractmethod
-    def iter_f_dim(self):
+    def _iter_f_dim(self):
         """Iterate over output and example dimensions as parameter blocks."""
         raise NotImplementedError
 
@@ -99,7 +99,7 @@ class PFMapBlock(ABC):
 class PFMapBlockDense(PFMapBlock):
     """A PFMap block containing one layer's weight and bias components."""
 
-    def iter_f_dim(self):
+    def _iter_f_dim(self):
         for i in range(self.size(0)):
             for j in range(self.size(1)):
                 yield i, j, PVectorBlock.from_tensor(self.data[i, j], self.layer)
@@ -321,9 +321,9 @@ class PFMapBlockFactored(PFMapBlock):
             return self.x.numel() + sum(gradient.numel() for gradient in self.gy)
         return self.activations.numel() + self.output_gradients.numel()
 
-    def iter_f_dim(self):
+    def _iter_f_dim(self):
         if self._raw and not self._supports_factored_operations:
-            yield from self._dense_block().iter_f_dim()
+            yield from self._dense_block()._iter_f_dim()
             return
 
         activations = self.activations
@@ -564,7 +564,7 @@ class PFMapBlocks(PFMap, AdjointMixin):
             },
         )
 
-    def iter_f_dim(self):
+    def _iter_f_dim(self):
         raise NotImplementedError("PFMapBlocks cannot be iterated by dimension")
 
 
@@ -585,7 +585,7 @@ class PFMapDense(PFMap, AdjointMixin):
     def nelement(self):
         return self.data.numel()
 
-    def iter_f_dim(self):
+    def _iter_f_dim(self):
         values = self.data
         for i in range(self.size(0)):
             for j in range(self.size(1)):
@@ -705,7 +705,7 @@ class PFMapImplicit(PFMap):
     def nelement(self):
         return 0
 
-    def iter_f_dim(self):
+    def _iter_f_dim(self):
         raise NotImplementedError("Implicit PFMaps cannot be iterated by dimension")
 
 

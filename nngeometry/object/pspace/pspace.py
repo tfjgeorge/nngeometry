@@ -86,7 +86,7 @@ class PMatAbstract(ABC):
         :type pfmap: :class:`.object.map.PFMap`
         """
         mvs = []
-        for _, _, v in pfmap.iter_f_dim():
+        for _, _, v in pfmap._iter_f_dim():
             mvs.append(self.mv(v).to_torch())
         return PFMapDense(
             generator=self.generator,
@@ -127,7 +127,7 @@ class PMatAbstract(ABC):
         :type reduction: str
         """
         norm2 = torch.stack(
-            [self.vTMv(vector) for _, _, vector in pfmap.iter_f_dim()]
+            [self.vTMv(vector) for _, _, vector in pfmap._iter_f_dim()]
         ).view(*pfmap.size()[:-1])
         if reduction == "sum":
             return norm2.sum(dim=0)
@@ -150,7 +150,7 @@ class PMatAbstract(ABC):
             return self.solvePFMap(dense, regul, solve, **kwargs)
         vs_solve = [
             self.solvePVec(v, regul=regul, solve=solve, **kwargs).to_torch()
-            for _, _, v in x.iter_f_dim()
+            for _, _, v in x._iter_f_dim()
         ]
         return PFMapDense(
             generator=self.generator,

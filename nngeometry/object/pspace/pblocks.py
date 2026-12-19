@@ -57,7 +57,7 @@ class PBlock(ABC):
                 solve=solve,
                 **kwargs,
             )
-            for _, _, value in values.iter_f_dim()
+            for _, _, value in values._iter_f_dim()
         ]
         return PFMapBlockDense(
             torch.stack([solution.to_torch() for solution in solutions]).reshape(
@@ -68,7 +68,7 @@ class PBlock(ABC):
 
     def mapTMmap(self, values: PFMapBlock, reduction="sum"):
         quadratic = torch.stack(
-            [self.vTMv(vector) for _, _, vector in values.iter_f_dim()]
+            [self.vTMv(vector) for _, _, vector in values._iter_f_dim()]
         ).reshape(*values.size()[:-1])
         if reduction == "sum":
             return quadratic.sum(dim=0)
@@ -77,7 +77,7 @@ class PBlock(ABC):
         raise NotImplementedError
 
     def mmap(self, values: PFMapBlock):
-        transformed = [self.mv(value).to_torch() for _, _, value in values.iter_f_dim()]
+        transformed = [self.mv(value).to_torch() for _, _, value in values._iter_f_dim()]
         return PFMapBlockDense(
             torch.stack(transformed).reshape(*values.size()), layer=self.layer
         )
