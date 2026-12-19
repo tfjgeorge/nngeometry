@@ -23,7 +23,6 @@ from nngeometry.object.pspace import PMatBlockDiag, PMatDense
 from nngeometry.object.pspace.pblocks import PBlockDense
 from nngeometry.object.vector import (
     FVector,
-    PVector,
     PVectorBlock,
     random_fvector,
     random_pvector,
@@ -105,14 +104,8 @@ def test_factored_jacobian_products(get_task):
     factored = Jacobian(model, loader, function, PFMapBlocks, layer_collection)
 
     torch.testing.assert_close(factored.to_torch(), dense.to_torch())
-    for (i, j, dense_vector), (block_i, block_j, block_vector) in zip(
-        dense.iter_f_dim(), factored.iter_f_dim()
-    ):
-        assert (i, j) == (block_i, block_j)
-        assert isinstance(dense_vector, PVector)
-        assert isinstance(block_vector, PVector)
-        torch.testing.assert_close(dense_vector.to_torch(), dense.to_torch()[i, j])
-        torch.testing.assert_close(block_vector.to_torch(), factored.to_torch()[i, j])
+    with pytest.raises(NotImplementedError, match="cannot be iterated by dimension"):
+        factored.iter_f_dim()
 
     for layer_id in layer_collection.layers:
         factored_block = factored.to_layer_block(layer_id)

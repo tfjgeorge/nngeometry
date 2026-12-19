@@ -344,8 +344,10 @@ class PFMapBlockFactored(PFMapBlock):
                     )
                 else:
                     components = (grad.reshape(*self.layer.weight.size),)
-                yield output_index, example_index, PVectorBlock(
-                    components, layer=self.layer
+                yield (
+                    output_index,
+                    example_index,
+                    PVectorBlock(components, layer=self.layer),
                 )
 
     def size(self, dim=None):
@@ -460,10 +462,7 @@ class PFMapBlocks(PFMap, AdjointMixin):
             }
         if set(data) != set(layer_collection.layers):
             raise ValueError("Map blocks must contain every layer exactly once")
-        if any(
-            not isinstance(block, PFMapBlock)
-            for block in data.values()
-        ):
+        if any(not isinstance(block, PFMapBlock) for block in data.values()):
             raise TypeError("PFMapBlocks data must contain dense or factored blocks")
         self.data = data
         self._output_size, self._example_size = next(iter(data.values())).size()[:2]
@@ -486,24 +485,6 @@ class PFMapBlocks(PFMap, AdjointMixin):
 
     def to_layer_block(self, layer_id):
         return self.data[layer_id]
-
-    def iter_f_dim(self):
-        """Iterate over output and example dimensions as parameter vectors."""
-        components = {
-            layer_id: block.to_tuple() for layer_id, block in self.data.items()
-        }
-        for i in range(self.size(0)):
-            for j in range(self.size(1)):
-                yield i, j, PVector(
-                    self.layer_collection,
-                    dict_repr={
-                        layer_id: PVectorBlock(
-                            tuple(part[i, j] for part in components[layer_id]),
-                            layer=self.layer_collection.layers[layer_id],
-                        )
-                        for layer_id in self.data
-                    },
-                )
 
     def to_torch(self):
         parts = []
@@ -583,6 +564,9 @@ class PFMapBlocks(PFMap, AdjointMixin):
             },
         )
 
+    def iter_f_dim(self):
+        raise NotImplementedError("PFMapBlocks cannot be iterated by dimension")
+
 
 class PFMapDense(PFMap, AdjointMixin):
     def __init__(self, layer_collection, generator=None, data=None, examples=None):
@@ -605,9 +589,7 @@ class PFMapDense(PFMap, AdjointMixin):
         values = self.data
         for i in range(self.size(0)):
             for j in range(self.size(1)):
-                yield i, j, PVector(
-                    self.layer_collection, vector_repr=values[i, j]
-                )
+                yield i, j, PVector(self.layer_collection, vector_repr=values[i, j])
 
     def size(self, dim=None):
         if dim is None:
