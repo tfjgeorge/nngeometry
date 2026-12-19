@@ -162,6 +162,19 @@ class PFMapBlockDense(PFMapBlock):
             data = data.reshape(*leading_shape, -1)
         return cls(data, layer=layer)
 
+    @classmethod
+    def from_tuple(cls, data, layer):
+        """Construct from weight and optional bias tensors."""
+        if len(data) != (2 if layer.has_bias() else 1):
+            raise ValueError("Tuple components do not match layer parameters")
+
+        weight_shape = layer.weight.size
+        leading_shape = data[0].shape[: -len(weight_shape)]
+        parts = [data[0].reshape(*leading_shape, -1)]
+        if layer.has_bias():
+            parts.append(data[1].reshape(*leading_shape, -1))
+        return cls(torch.cat(parts, dim=-1), layer=layer)
+
     def to_tuple(self):
         return (self.weight, self.bias) if self.layer.has_bias() else (self.weight,)
 
