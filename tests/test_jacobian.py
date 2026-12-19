@@ -105,13 +105,13 @@ def test_factored_jacobian_products(get_task):
 
     torch.testing.assert_close(factored.to_torch(), dense.to_torch())
     with pytest.raises(NotImplementedError, match="cannot be iterated by dimension"):
-        factored._iter_f_dim()
+        factored.iter_f_dim()
 
     for layer_id in layer_collection.layers:
         factored_block = factored.to_layer_block(layer_id)
         dense_block = dense.to_layer_block(layer_id)
         for (i, j, dense_vector), (block_i, block_j, block_vector) in zip(
-            dense_block._iter_f_dim(), factored_block._iter_f_dim()
+            dense_block.iter_f_dim(), factored_block.iter_f_dim()
         ):
             assert (i, j) == (block_i, block_j)
             assert isinstance(dense_vector, PVectorBlock)
