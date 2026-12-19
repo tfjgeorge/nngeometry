@@ -265,11 +265,15 @@ def test_detach():
     pvec_dict = pvec.to_dict()
     for layer_id, layer in pvec.layer_collection.layers.items():
         assert torch.norm(pvec_dict[layer_id].weight.grad) > eps
-        assert pvec_clone_dict[layer_id].weight.grad is None
+        # Cloned vector components are non-leaf tensors, so they
+        # are expected to raise a warning.
+        with pytest.warns(UserWarning, match="not a leaf Tensor"):
+            assert pvec_clone_dict[layer_id].weight.grad is None
         pvec_dict[layer_id].weight.grad.zero_()
         if layer.has_bias():
             assert torch.norm(pvec_dict[layer_id].bias.grad) > eps
-            assert pvec_clone_dict[layer_id].bias.grad is None
+            with pytest.warns(UserWarning, match="not a leaf Tensor"):
+                assert pvec_clone_dict[layer_id].bias.grad is None
             pvec_dict[layer_id].bias.grad.zero_()
 
     # second check that detached grad stays at 0 when detaching
