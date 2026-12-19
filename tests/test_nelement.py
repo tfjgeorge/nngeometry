@@ -115,7 +115,8 @@ def test_pfmap_blocks_nelement_counts_dense_and_factored_storage():
     layer_id, layer = next(iter(layer_collection.layers.items()))
     dense_weight = torch.zeros(2, 3, *layer.weight.size)
     dense_bias = torch.zeros(2, 3, *layer.bias.size)
-    dense_block = PFMapBlockDense((dense_weight, dense_bias), layer)
+    dense = torch.cat([dense_weight.flatten(2), dense_bias.flatten(2)], dim=-1)
+    dense_block = PFMapBlockDense(dense, layer)
     assert dense_block.nelement() == dense_weight.numel() + dense_bias.numel()
 
     inputs = torch.zeros(3, 3)

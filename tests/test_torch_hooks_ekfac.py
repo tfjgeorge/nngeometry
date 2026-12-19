@@ -367,7 +367,7 @@ def test_ekfac_mmap_factored_map(get_task):
             projected_dense.to_torch(), factored_block.to_torch()
         )
 
-        dense_block = PFMapBlockDense(factored_block.to_tuple(), layer=block.layer)
+        dense_block = PFMapBlockDense(factored_block.to_torch(), layer=block.layer)
         solved_factored = block.solvePFMap(factored_block, regul=1e-6)
         solved_dense = block.solvePFMap(dense_block, regul=1e-6)
         torch.testing.assert_close(solved_factored.to_torch(), solved_dense.to_torch())

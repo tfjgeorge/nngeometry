@@ -2,7 +2,7 @@ from functools import partial
 
 import torch
 
-from nngeometry.object.map import PFMapBlocks
+from nngeometry.object.map import PFMapBlockDense, PFMapBlocks
 from nngeometry.object.vector import PVector
 
 from ._backend import AbstractBackend
@@ -187,14 +187,13 @@ class TorchFuncHessianBackend(AbstractBackend):
 
         output_dict = dict()
         for layer_id, layer in layer_collection.layers.items():
+            components = (
+                b_hvp_dict[layer_id + ".weight"].view(so, sb, *layer.weight.size),
+            )
             if layer.has_bias():
-                output_dict[layer_id] = (
-                    b_hvp_dict[layer_id + ".weight"].view(so, sb, -1),
-                    b_hvp_dict[layer_id + ".bias"].view(so, sb, -1),
+                components += (
+                    b_hvp_dict[layer_id + ".bias"].view(so, sb, *layer.bias.size),
                 )
-            else:
-                output_dict[layer_id] = (
-                    b_hvp_dict[layer_id + ".weight"].view(so, sb, -1),
-                )
+            output_dict[layer_id] = PFMapBlockDense.from_tuple(components, layer=layer)
 
         return PFMapBlocks(layer_collection=layer_collection, data=output_dict)

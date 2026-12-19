@@ -59,7 +59,7 @@ class PBlock(ABC):
             )
             for _, _, value in values.iter_f_dim()
         ]
-        return PFMapBlockDense.from_tensor(
+        return PFMapBlockDense(
             torch.stack([solution.to_torch() for solution in solutions]).reshape(
                 *values.size()
             ),
@@ -78,7 +78,7 @@ class PBlock(ABC):
 
     def mmap(self, values: PFMapBlock):
         transformed = [self.mv(value).to_torch() for _, _, value in values.iter_f_dim()]
-        return PFMapBlockDense.from_tensor(
+        return PFMapBlockDense(
             torch.stack(transformed).reshape(*values.size()), layer=self.layer
         )
 
