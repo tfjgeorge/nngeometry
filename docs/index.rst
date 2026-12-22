@@ -47,6 +47,7 @@ In-depth
 ========
 
 .. toctree::
+   concepts.rst
    quick_example.rst
    install.rst
    pspace_repr.rst
